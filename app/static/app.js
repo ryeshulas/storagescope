@@ -1,0 +1,597 @@
+"use strict";
+/* StorageScope UI — no dependencies. */
+
+const COLORS = ["#1a7fe0", "#43b8f5", "#f45b5b", "#f7941d", "#fbbc05", "#1aa31a", "#8bc91a",
+  "#a970f0", "#20c29a", "#e05fa8", "#7a8a9c"];
+const KIND_COLOR = { snapshots: "#f7941d", "snapshots-unmeasured": "#f7941d", other: "#9aa5b1", files: "#c3ccd6" };
+const TYPE_COLOR = {
+  "Videos": "#1a7fe0", "Documents": "#43b8f5", "Disk Image files": "#f45b5b", "Pictures": "#f7941d",
+  "Other": "#fbbc05", "Zipped files": "#1aa31a", "Executable files": "#8bc91a", "Web pages": "#a970f0",
+  "Audio": "#20c29a", "Database files": "#e05fa8",
+};
+
+const S = {
+  view: "overview", scan: null, scans: [], dir: null, share: "", category: "", typeCat: "",
+  sort: { key: "size", desc: true }, histPath: "", status: null,
+};
+const $ = (sel) => document.querySelector(sel);
+const main = $("#main");
+const tip = $("#tooltip");
+
+/* ---------- formatting ---------- */
+function bytes(n) {
+  if (n == null) return "—";
+  const u = ["Bytes", "KB", "MB", "GB", "TB", "PB"];
+  let i = 0, v = Math.abs(n);
+  while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
+  return (n < 0 ? "-" : "") + (i === 0 ? v : v.toFixed(v >= 100 ? 1 : 2)) + " " + u[i];
+}
+function delta(d) {
+  if (d == null) return '<span class="muted">—</span>';
+  if (Math.abs(d) < 1024 * 1024) return '<span class="muted">no change</span>';
+  return `<span class="${d > 0 ? "up" : "down"}">${d > 0 ? "▲ +" : "▼ "}${bytes(d)}</span>`;
+}
+const num = (n) => (n ?? 0).toLocaleString();
+function date(ts, withTime = true) {
+  if (!ts) return "—";
+  const d = new Date(ts * 1000);
+  return withTime ? d.toLocaleString([], { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" })
+    : d.toLocaleDateString();
+}
+function ago(ts) {
+  const s = Date.now() / 1000 - ts;
+  if (s < 3600) return Math.round(s / 60) + " min ago";
+  if (s < 86400) return Math.round(s / 3600) + " h ago";
+  return Math.round(s / 86400) + " days ago";
+}
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const nasPath = (p) => "/" + p;
+
+async function api(path, opts) {
+  const r = await fetch(path, opts);
+  if (!r.ok) {
+    let msg = r.statusText;
+    try { msg = (await r.json()).detail || msg; } catch (_) { /* ignore */ }
+    throw new Error(msg);
+  }
+  return r.json();
+}
+const withScan = (p) => p + (p.includes("?") ? "&" : "?") + (S.scan ? "scan=" + S.scan : "");
+
+/* ---------- tooltip ---------- */
+function showTip(e, html) { tip.innerHTML = html; tip.hidden = false; moveTip(e); }
+function moveTip(e) {
+  const x = Math.min(e.clientX + 14, innerWidth - tip.offsetWidth - 8);
+  tip.style.left = x + "px"; tip.style.top = (e.clientY + 14) + "px";
+}
+function hideTip() { tip.hidden = true; }
+
+/* ---------- pie ---------- */
+function pie(rows, { colorOf, onClick, label } = {}) {
+  const total = rows.reduce((a, r) => a + Math.max(0, r.size), 0);
+  const NS = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(NS, "svg");
+  svg.setAttribute("viewBox", "-1 -1 2 2");
+  svg.style.transform = "rotate(-90deg)";
+  if (!total) {
+    const c = document.createElementNS(NS, "circle");
+    c.setAttribute("r", "1"); c.setAttribute("fill", "var(--panel-2)");
+    svg.appendChild(c);
+    return svg;
+  }
+  let a = 0;
+  rows.forEach((r, i) => {
+    const frac = Math.max(0, r.size) / total;
+    if (frac <= 0) return;
+    const el = document.createElementNS(NS, frac >= 0.9999 ? "circle" : "path");
+    if (frac >= 0.9999) el.setAttribute("r", "1");
+    else {
+      const a2 = a + frac * 2 * Math.PI;
+      const [x1, y1, x2, y2] = [Math.cos(a), Math.sin(a), Math.cos(a2), Math.sin(a2)];
+      el.setAttribute("d", `M0 0L${x1} ${y1}A1 1 0 ${frac > 0.5 ? 1 : 0} 1 ${x2} ${y2}Z`);
+      a = a2;
+    }
+    el.setAttribute("fill", colorOf(r, i));
+    el.dataset.i = i;
+    el.addEventListener("mouseenter", (e) => {
+      svg.classList.add("hovering"); el.classList.add("hot");
+      document.querySelectorAll(`tr[data-i="${i}"]`).forEach((t) => t.classList.add("hot"));
+      showTip(e, `<b>${esc(label ? label(r) : r.name)}</b><br>${bytes(r.size)} · ${(frac * 100).toFixed(1)}%`);
+    });
+    el.addEventListener("mousemove", moveTip);
+    el.addEventListener("mouseleave", () => {
+      svg.classList.remove("hovering"); el.classList.remove("hot");
+      document.querySelectorAll("tr.hot").forEach((t) => t.classList.remove("hot"));
+      hideTip();
+    });
+    if (onClick) el.addEventListener("click", () => { hideTip(); onClick(r); });
+    svg.appendChild(el);
+  });
+  return svg;
+}
+
+/* group anything past 10 slices into "Others" for the chart only */
+function pieRows(rows) {
+  const pos = rows.filter((r) => r.size > 0);
+  if (pos.length <= 11) return pos;
+  const head = pos.slice(0, 10);
+  const rest = pos.slice(10).reduce((a, r) => a + r.size, 0);
+  return [...head, { name: `Others (${pos.length - 10})`, size: rest, _others: true }];
+}
+
+function sortRows(rows) {
+  const { key, desc } = S.sort;
+  return [...rows].sort((x, y) => {
+    const a = x[key] ?? -Infinity, b = y[key] ?? -Infinity;
+    const c = typeof a === "string" ? a.localeCompare(b) : a - b;
+    return desc ? -c : c;
+  });
+}
+function sortHeader(cols) {
+  return "<tr>" + cols.map(([key, label, cls]) => {
+    const arrow = S.sort.key === key ? (S.sort.desc ? " ↓" : " ↑") : "";
+    return `<th class="${cls || ""}" data-sort="${key}">${label}${arrow}</th>`;
+  }).join("") + "</tr>";
+}
+function bindSort(root, rerender) {
+  root.querySelectorAll("th[data-sort]").forEach((th) => th.addEventListener("click", () => {
+    const k = th.dataset.sort;
+    S.sort = { key: k, desc: S.sort.key === k ? !S.sort.desc : k !== "name" };
+    rerender();
+  }));
+}
+
+/* ---------- views ---------- */
+const VIEWS = {};
+
+VIEWS.overview = async () => {
+  const d = await api(withScan("/api/overview"));
+  const sc = d.scan;
+  const vols = d.volumes.map((v) => {
+    const other = Math.max(0, v.used - v.files_size - v.snapshot_size);
+    const pct = (x) => (100 * x / v.total).toFixed(2) + "%";
+    return `<div class="card"><h3>${esc(v.label)} <span class="muted">${bytes(v.total)}</span></h3><div class="pad">
+      <div class="big">${bytes(v.used)} <span class="muted" style="font-size:14px;font-weight:400">used of ${bytes(v.total)} (${(100 * v.used / v.total).toFixed(0)}%)</span></div>
+      <div class="capbar">
+        <span style="width:${pct(v.files_size)};background:#1a7fe0" title="Files"></span>
+        <span style="width:${pct(v.snapshot_size)};background:#f7941d" title="Snapshots"></span>
+        <span style="width:${pct(other)};background:#9aa5b1" title="Other"></span>
+      </div>
+      <div class="legend">
+        <span><i class="sw" style="background:#1a7fe0"></i>Files <b>${bytes(v.files_size)}</b></span>
+        <span><i class="sw" style="background:#f7941d"></i>Snapshots <b>${bytes(v.snapshot_size)}</b></span>
+        <span><i class="sw" style="background:#9aa5b1"></i>Other <b>${bytes(other)}</b></span>
+        <span><i class="sw" style="background:var(--panel-2);border:1px solid var(--line)"></i>Free <b>${bytes(v.free)}</b></span>
+      </div></div></div>`;
+  }).join("");
+  const max = Math.max(1, ...d.top.map((t) => t.size));
+  const top = d.top.slice(0, 10).map((t, i) => `
+    <div class="rowbar" data-id="${t.id}" data-kind="${t.kind}">
+      <span class="lbl">${esc(t.name)} <span class="muted">· ${esc(t.volume)}</span></span>
+      <span class="val">${bytes(t.size)}</span>
+      <span class="bar"><span style="width:${(100 * t.size / max).toFixed(1)}%;background:${KIND_COLOR[t.kind] || COLORS[i % 10]}"></span></span>
+    </div>`).join("");
+  const growth = d.growth.length ? `<table><tbody>${d.growth.map((g) => `
+      <tr class="drill" data-id="${g.id}"><td class="name">${esc(g.path.split("/").slice(1).join(" / "))}</td>
+      <td class="num">${delta(g.delta)}</td></tr>`).join("")}</tbody></table>`
+    : `<div class="pad muted">${d.previous ? "No folders changed by more than a few KB." : "Shows up after the second scan."}</div>`;
+  const snapNote = sc.snapshot_method === "qgroup" ? "Btrfs quota groups (exact)"
+    : sc.snapshot_method === "du" ? "btrfs filesystem du (exact, slower)"
+    : sc.snapshot_method === "mixed" ? "quota groups + filesystem du" : "not measured";
+  main.innerHTML = `
+    <div class="grid">${vols}</div>
+    <div class="grid" style="margin-top:16px">
+      <div class="card"><h3>Largest shared folders <button class="linkbtn" data-go="usage">Open Usage →</button></h3><div class="pad">${top || '<span class="muted">No data</span>'}</div></div>
+      <div class="card"><h3>Biggest changes since previous scan</h3>${growth}</div>
+      <div class="card"><h3>This report</h3><div class="pad"><dl class="kv">
+        <dt>Scanned</dt><dd>${date(sc.started)} (${ago(sc.started)})</dd>
+        <dt>Took</dt><dd>${Math.max(1, Math.round((sc.finished - sc.started) / 60))} min</dd>
+        <dt>Files</dt><dd>${num(sc.total_files)} · ${bytes(sc.total_size)}</dd>
+        <dt>Duplicates</dt><dd>${num(d.duplicates.groups)} groups · <b>${bytes(d.duplicates.wasted)}</b> reclaimable
+          <button class="linkbtn" data-go="dups">View →</button></dd>
+        <dt>Snapshots</dt><dd>${snapNote}</dd>
+        <dt>Access times</dt><dd>${esc(sc.atime_mode || "unknown")}</dd>
+        <dt>Unreadable</dt><dd>${num(sc.errors)} items</dd>
+        <dt>Next scan</dt><dd>${S.status && S.status.next_run ? date(S.status.next_run) : "manual only"}</dd>
+      </dl></div></div>
+    </div>`;
+  main.querySelectorAll(".rowbar, tr[data-id]").forEach((el) => el.addEventListener("click", () => {
+    const k = el.dataset.kind;
+    if (k === "other" || k === "files") return;
+    go("usage", { dir: +el.dataset.id });
+  }));
+  main.querySelectorAll("[data-go]").forEach((b) => b.addEventListener("click", (e) => { e.stopPropagation(); go(b.dataset.go); }));
+};
+
+VIEWS.usage = async () => {
+  const d = await api(withScan("/api/usage" + (S.dir ? "?id=" + S.dir : "")));
+  const crumbs = d.crumbs.map((c, i) => (i < d.crumbs.length - 1
+    ? `<a data-id="${c.id}">${esc(c.name)}</a><span class="sep">›</span>` : `<span>${esc(c.name)}</span>`)).join("");
+  const kids = d.children;
+  const chartRows = pieRows(kids);
+  const colorOf = (r, i) => (r._others ? "#7a8a9c" : KIND_COLOR[r.kind] || COLORS[i % 10]);
+  const snapNote = kids.some((k) => k.kind === "snapshots-unmeasured")
+    ? '<div class="note">Snapshot folders were found but could not be measured. Make sure the container runs privileged and btrfs-progs can read the volume.</div>'
+    : (kids.some((k) => k.kind === "snapshots") || d.node.kind === "snapshots")
+      ? '<div class="note">Snapshot sizes are <b>exclusive</b> space: what you would get back by deleting that snapshot. Data shared only between several snapshots is counted in "Unaccounted".</div>' : "";
+
+  const render = () => {
+    const rows = sortRows(kids);
+    main.innerHTML = `
+      <div class="toolbar">
+        <div class="crumbs">${crumbs}</div>
+        ${d.node.path ? `<button class="btn" id="trendbtn">Growth history</button>` : ""}
+      </div>
+      ${snapNote}
+      <div class="split">
+        <div class="piebox"><div id="pie"></div>
+          <div class="pietotal"><b>${bytes(d.node.size)}</b>${num(d.node.files)} files</div></div>
+        <div class="card"><table>
+          <thead>${sortHeader([["name", "Folder"], ["volume", "Location"], ["files", "File Count", "num"], ["size", "Size", "num"], ["delta", "Change", "num"]])}</thead>
+          <tbody>${rows.map((r) => {
+            const ci = chartRows.indexOf(r);
+            const col = ci >= 0 ? colorOf(r, ci) : (KIND_COLOR[r.kind] || "#7a8a9c");
+            const tag = r.kind === "snapshots" || r.kind === "snapshots-unmeasured" ? '<span class="kindtag">snapshots</span>'
+              : r.kind === "snapshot" ? '<span class="kindtag">exclusive</span>'
+              : r.kind === "other" ? '<span class="kindtag">metadata / shared</span>' : "";
+            return `<tr class="${r.drill ? "drill" : ""}" data-i="${ci}" data-id="${r.id ?? ""}" data-drill="${r.drill ? 1 : ""}">
+              <td class="name"><i class="sw" style="background:${col}"></i>${esc(r.name)}${tag}</td>
+              <td>${esc(r.volume)}</td><td class="num">${r.kind === "snapshot" || r.kind === "other" ? "—" : num(r.files)}</td>
+              <td class="num">${bytes(r.size)}</td><td class="num">${delta(r.delta)}</td></tr>`;
+          }).join("") || '<tr><td colspan="5" class="muted">Empty folder</td></tr>'}</tbody></table></div>
+      </div>`;
+    $("#pie").appendChild(pie(chartRows, {
+      colorOf,
+      onClick: (r) => { if (r.drill) go("usage", { dir: r.id }); },
+    }));
+    main.querySelectorAll(".crumbs a").forEach((a) => a.addEventListener("click", () => go("usage", { dir: +a.dataset.id })));
+    main.querySelectorAll("tr[data-drill='1']").forEach((tr) => tr.addEventListener("click", () => go("usage", { dir: +tr.dataset.id })));
+    const tb = $("#trendbtn");
+    if (tb) tb.addEventListener("click", () => go("history", { histPath: d.node.path }));
+    bindSort(main, render);
+  };
+  render();
+};
+
+async function shareSelect() {
+  const shares = await api(withScan("/api/shares"));
+  return `<select id="sharesel"><option value="">All shares</option>${shares.map((s) =>
+    `<option ${s === S.share ? "selected" : ""} value="${esc(s)}">${esc(s)}</option>`).join("")}</select>`;
+}
+function bindShareSelect(rerender) {
+  const sel = $("#sharesel");
+  if (sel) sel.addEventListener("change", () => { S.share = sel.value; rerender(); });
+}
+
+VIEWS.types = async () => {
+  const share = S.share ? "&share=" + encodeURIComponent(S.share) : "";
+  const cat = S.typeCat ? "&category=" + encodeURIComponent(S.typeCat) : "";
+  const [d, sel] = await Promise.all([api(withScan("/api/filetypes?x=1" + share + cat)), shareSelect()]);
+  const rows = d.rows;
+  const chartRows = pieRows(rows);
+  const colorOf = (r, i) => (r._others ? "#7a8a9c" : (!S.typeCat && TYPE_COLOR[r.name]) || COLORS[i % 10]);
+  const total = rows.reduce((a, r) => a + r.size, 0);
+  const files = rows.reduce((a, r) => a + r.files, 0);
+  const render = () => {
+    const sorted = sortRows(rows);
+    main.innerHTML = `
+      <div class="toolbar">
+        <div class="crumbs">${S.typeCat ? `<a id="alltypes">All file types</a><span class="sep">›</span><span>${esc(S.typeCat)}</span>` : "<span>All file types</span>"}</div>
+        ${sel}
+      </div>
+      <div class="split">
+        <div class="piebox"><div id="pie"></div><div class="pietotal"><b>${bytes(total)}</b>${num(files)} files</div></div>
+        <div class="card"><table>
+          <thead>${sortHeader([["name", S.typeCat ? "Extension" : "File Type"], ["files", "File Count", "num"], ["size", "Size", "num"]])}</thead>
+          <tbody>${sorted.map((r) => {
+            const ci = chartRows.indexOf(r);
+            return `<tr class="${S.typeCat ? "" : "drill"}" data-i="${ci}" data-name="${esc(r.name)}">
+              <td class="name"><i class="sw" style="background:${ci >= 0 ? colorOf(r, ci) : "#7a8a9c"}"></i>${esc(!S.typeCat || r.name === "(no extension)" ? r.name : "." + r.name)}</td>
+              <td class="num">${num(r.files)}</td><td class="num">${bytes(r.size)}</td></tr>`;
+          }).join("") || '<tr><td colspan="3" class="muted">No files</td></tr>'}</tbody></table>
+          ${S.typeCat ? "" : '<div class="pad muted" style="font-size:12px">Click a file type to see its extensions.</div>'}</div>
+      </div>`;
+    $("#pie").appendChild(pie(chartRows, {
+      colorOf,
+      onClick: (r) => { if (!S.typeCat && !r._others) { S.typeCat = r.name; route(); } },
+    }));
+    if (!S.typeCat) main.querySelectorAll("tr[data-name]").forEach((tr) => tr.addEventListener("click", () => { S.typeCat = tr.dataset.name; route(); }));
+    const at = $("#alltypes");
+    if (at) at.addEventListener("click", () => { S.typeCat = ""; route(); });
+    bindShareSelect(() => route());
+    bindSort(main, render);
+  };
+  render();
+};
+
+const FILE_VIEWS = {
+  largest: { title: "Largest files", col: "size", note: "" },
+  accessed: { title: "Least recently accessed", col: "atime", note: "accessed" },
+  newest: { title: "Most recently modified", col: "mtime", note: "" },
+  oldest: { title: "Oldest modified", col: "mtime", note: "" },
+};
+async function fileView(kind) {
+  const cats = ["", "Videos", "Pictures", "Documents", "Audio", "Disk Image files", "Zipped files", "Executable files", "Web pages", "Database files", "Other"];
+  const params = `/api/files?kind=${kind}&limit=500` + (S.share ? "&share=" + encodeURIComponent(S.share) : "") +
+    (S.category ? "&category=" + encodeURIComponent(S.category) : "");
+  const [rows, sel] = await Promise.all([api(withScan(params)), shareSelect()]);
+  const sc = S.scans.find((s) => s.id === S.scan) || {};
+  let note = "";
+  if (kind === "accessed") {
+    note = sc.atime_mode === "noatime"
+      ? '<div class="note">This volume is mounted with <b>noatime</b>, so access times are not recorded. These dates are usually the time each file was created or copied to the NAS.</div>'
+      : '<div class="note">Access times are updated at most once a day (relatime), and the scan itself never changes them. Files under 100 KB are left out.</div>';
+  } else if (kind !== "largest") {
+    note = '<div class="note">Files under 100 KB are left out so logs and thumbnails don\'t crowd the list.</div>';
+  }
+  const timeCol = kind === "accessed" ? ["atime", "Last accessed"] : ["mtime", "Modified"];
+  const render = () => {
+    const sorted = kind === "largest" || S.sort.key !== "size" ? sortRows(rows) : rows;
+    main.innerHTML = `
+      <div class="toolbar">
+        <div class="crumbs"><span>${FILE_VIEWS[kind].title} <span class="muted">· top ${rows.length}</span></span></div>
+        ${sel}
+        <select id="catsel">${cats.map((c) => `<option ${c === S.category ? "selected" : ""} value="${esc(c)}">${c || "All file types"}</option>`).join("")}</select>
+      </div>${note}
+      <div class="card"><table>
+        <thead>${sortHeader([["path", "File"], ["share", "Share"], ["category", "Type"], ["size", "Size", "num"], timeCol])}</thead>
+        <tbody>${sorted.map((r) => `<tr><td class="path">${esc(nasPath(r.path))}</td><td>${esc(r.share)}</td>
+          <td>${esc(r.category)}</td><td class="num">${bytes(r.size)}</td><td>${date(r[timeCol[0]], false)}</td></tr>`).join("")
+          || '<tr><td colspan="5" class="muted">No files</td></tr>'}</tbody></table></div>`;
+    bindShareSelect(() => route());
+    const cs = $("#catsel");
+    cs.addEventListener("change", () => { S.category = cs.value; route(); });
+    bindSort(main, render);
+  };
+  render();
+}
+VIEWS.largest = () => { S.sort = S.sort.key === "size" || S.sort.key === "path" ? S.sort : { key: "size", desc: true }; return fileView("largest"); };
+VIEWS.accessed = () => { S.sort = { key: "atime", desc: false }; return fileView("accessed"); };
+VIEWS.newest = () => { S.sort = { key: "mtime", desc: true }; return fileView("newest"); };
+VIEWS.oldest = () => { S.sort = { key: "mtime", desc: false }; return fileView("oldest"); };
+
+VIEWS.dups = async () => {
+  const [d, sel] = await Promise.all([
+    api(withScan("/api/duplicates?limit=500" + (S.share ? "&share=" + encodeURIComponent(S.share) : ""))), shareSelect()]);
+  const fname = (p) => p.split("/").pop();
+  main.innerHTML = `
+    <div class="toolbar"><div class="crumbs"><span>Duplicate files</span></div>${sel}</div>
+    <div class="stat">
+      <div><span class="muted">Duplicate groups</span><b>${num(d.total.groups)}</b></div>
+      <div><span class="muted">Reclaimable space</span><b>${bytes(d.total.wasted)}</b></div>
+    </div>
+    <div class="note">Matched by size and full content hash; hardlinked copies (such as torrents and their imported movies) are one file and are not listed. Sorted by space you'd get back. StorageScope never deletes anything.</div>
+    ${d.groups.map((g) => `
+      <details class="dupgroup card">
+        <summary><span class="fname">${esc(fname(g.files[0].path))}</span>
+          <span class="muted">${g.count} copies × ${bytes(g.size)}</span>
+          <span class="up">${bytes(g.wasted)} reclaimable</span></summary>
+        <ul>${g.files.map((f) => `<li>${esc(nasPath(f.path))} <span class="muted">· ${esc(f.share)} · modified ${date(f.mtime, false)}</span></li>`).join("")}</ul>
+      </details>`).join("") || '<div class="empty">No duplicates found 🎉</div>'}`;
+  bindShareSelect(() => route());
+};
+
+VIEWS.history = async () => {
+  let series, scans, title;
+  if (S.histPath) {
+    const pts = await api("/api/history?path=" + encodeURIComponent(S.histPath));
+    scans = pts.map((p) => ({ id: p.scan_id, started: p.started }));
+    series = [{ name: S.histPath.split("/").slice(1).join(" / ") || "All shares", points: pts.map((p) => p.size) }];
+    title = "/" + S.histPath;
+  } else {
+    const d = await api("/api/history/top");
+    scans = d.scans;
+    series = d.series;
+    title = "Largest shared folders";
+  }
+  main.innerHTML = `
+    <div class="toolbar"><div class="crumbs">${S.histPath ? `<a id="histall">All shares</a><span class="sep">›</span>` : ""}<span>${esc(title)}</span></div></div>
+    <div class="card chart"><div class="pad" id="chart"></div></div>
+    <div class="card" style="margin-top:16px"><table id="histtable"></table></div>`;
+  const ha = $("#histall");
+  if (ha) ha.addEventListener("click", () => go("history", { histPath: "" }));
+  if (scans.length < 2) {
+    $("#chart").innerHTML = '<div class="empty">The trend appears after two or more scans.</div>';
+  } else {
+    $("#chart").appendChild(lineChart(scans, series));
+  }
+  const last = (s) => [...s.points].reverse().find((v) => v != null);
+  const first = (s) => s.points.find((v) => v != null);
+  $("#histtable").innerHTML = `<thead><tr><th>Folder</th><th class="num">First scan</th><th class="num">Latest</th><th class="num">Change</th></tr></thead>
+    <tbody>${series.map((s, i) => `<tr${s.path ? ` class="drill" data-path="${esc(s.path)}"` : ""}><td><i class="sw" style="background:${COLORS[i % 10]}"></i>${esc(s.name)}</td>
+    <td class="num">${bytes(first(s))}</td><td class="num">${bytes(last(s))}</td><td class="num">${delta((last(s) ?? 0) - (first(s) ?? 0))}</td></tr>`).join("")}</tbody>`;
+  main.querySelectorAll("tr[data-path]").forEach((tr) => tr.addEventListener("click", () => go("history", { histPath: tr.dataset.path })));
+};
+
+function lineChart(scans, series) {
+  const NS = "http://www.w3.org/2000/svg";
+  const W = 900, H = 320, L = 70, R = 16, T = 12, B = 30;
+  const svg = document.createElementNS(NS, "svg");
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  svg.setAttribute("preserveAspectRatio", "none");
+  const t0 = scans[0].started, t1 = scans[scans.length - 1].started || t0 + 1;
+  const vmax = Math.max(1, ...series.flatMap((s) => s.points.filter((v) => v != null)));
+  const x = (t) => L + (W - L - R) * (t - t0) / Math.max(1, t1 - t0);
+  const y = (v) => T + (H - T - B) * (1 - v / vmax);
+  let html = "";
+  for (let g = 0; g <= 4; g++) {
+    const v = vmax * g / 4, yy = y(v);
+    html += `<line class="axis" x1="${L}" x2="${W - R}" y1="${yy}" y2="${yy}"/><text x="${L - 8}" y="${yy + 4}" text-anchor="end">${bytes(v)}</text>`;
+  }
+  const ticks = Math.min(8, scans.length);
+  for (let k = 0; k < ticks; k++) {
+    const s = scans[Math.round(k * (scans.length - 1) / Math.max(1, ticks - 1))];
+    const anchor = k === 0 ? "start" : k === ticks - 1 ? "end" : "middle";
+    html += `<text x="${x(s.started)}" y="${H - 8}" text-anchor="${anchor}">${new Date(s.started * 1000).toLocaleDateString([], { month: "short", day: "numeric" })}</text>`;
+  }
+  series.forEach((s, i) => {
+    const pts = s.points.map((v, j) => (v == null ? null : [x(scans[j].started), y(v), v, scans[j].started])).filter(Boolean);
+    if (!pts.length) return;
+    html += `<polyline class="series" stroke="${COLORS[i % 10]}" points="${pts.map((p) => p[0] + "," + p[1]).join(" ")}"/>`;
+    pts.forEach((p) => { html += `<circle class="dot" r="3.5" cx="${p[0]}" cy="${p[1]}" fill="${COLORS[i % 10]}" data-tip="${esc(s.name)}|${p[2]}|${p[3]}"/>`; });
+  });
+  svg.innerHTML = html;
+  svg.querySelectorAll("circle[data-tip]").forEach((c) => {
+    const [n, v, t] = c.dataset.tip.split("|");
+    c.addEventListener("mouseenter", (e) => showTip(e, `<b>${esc(n)}</b><br>${bytes(+v)}<br>${date(+t)}`));
+    c.addEventListener("mousemove", moveTip);
+    c.addEventListener("mouseleave", hideTip);
+  });
+  return svg;
+}
+
+/* ---------- timeline ---------- */
+function renderTimeline() {
+  const el = $("#timeline");
+  const scans = S.scans;
+  if (!scans.length) { el.innerHTML = '<div class="tl-head">No scans yet</div>'; return; }
+  const sel = scans.find((s) => s.id === S.scan);
+  const t0 = scans[0].started, t1 = scans[scans.length - 1].started;
+  const span = Math.max(1, t1 - t0);
+  const minW = Math.max(600, scans.length * 26);
+  const pos = (t) => (scans.length === 1 ? 50 : 2 + 96 * (t - t0) / span);
+  let ticks = "";
+  if (scans.length <= 20) {
+    let lastDay = "";
+    scans.forEach((s) => {
+      const d = new Date(s.started * 1000);
+      const day = d.toDateString();
+      if (day === lastDay) return;
+      lastDay = day;
+      ticks += `<span class="tl-tick" style="left:${pos(s.started)}%">${d.toLocaleDateString([], { month: "short", day: "numeric" })}</span>`;
+    });
+  } else {
+    const days = span / 86400;
+    const step = days > 120 ? 30 : days > 40 ? 7 : days > 14 ? 2 : 1;
+    const d = new Date(t0 * 1000); d.setHours(24, 0, 0, 0);
+    for (; d.getTime() / 1000 <= t1; d.setDate(d.getDate() + step)) {
+      const t = d.getTime() / 1000;
+      const lbl = d.getDate() === 1 || step >= 30 ? d.toLocaleDateString([], { month: "short" }) + (step >= 30 ? "" : " 1") : d.getDate();
+      ticks += `<span class="tl-tick" style="left:${pos(t)}%">${lbl}</span>`;
+    }
+  }
+  el.innerHTML = `
+    <div class="tl-head"><span>Reports</span><span>Viewing <b>${sel ? date(sel.started) : "—"}</b>${S.scan !== scans.filter((s) => s.status === "done").slice(-1)[0]?.id ? ' · <button class="linkbtn" id="tllatest">Go to latest</button>' : ""}</span></div>
+    <div class="tl-track"><div class="tl-inner" style="min-width:${minW}px">
+      <div class="tl-line"></div>${ticks}
+      ${scans.map((s) => `<button class="tl-dot ${s.status !== "done" ? "failed" : ""} ${s.id === S.scan ? "sel" : ""}" style="left:${pos(s.started)}%"
+        data-id="${s.id}" data-status="${s.status}" title="${date(s.started)}${s.status !== "done" ? " (" + s.status + ")" : ""}"></button>`).join("")}
+    </div></div>`;
+  el.querySelectorAll(".tl-dot").forEach((b) => b.addEventListener("click", () => {
+    if (b.dataset.status !== "done") return;
+    S.scan = +b.dataset.id; S.dir = null; route();
+  }));
+  const latest = $("#tllatest");
+  if (latest) latest.addEventListener("click", () => { S.scan = scans.filter((s) => s.status === "done").slice(-1)[0].id; S.dir = null; route(); });
+  const track = el.querySelector(".tl-track");
+  track.scrollLeft = track.scrollWidth;
+}
+
+/* ---------- scan status ---------- */
+let pollTimer = null;
+async function refreshStatus() {
+  try {
+    const st = await api("/api/status");
+    S.status = st;
+    const p = st.progress, btn = $("#scanbtn"), box = $("#scanstate");
+    if (p.running) {
+      btn.disabled = true; btn.textContent = "Scanning…";
+      box.innerHTML = `<b>${esc(p.phase || "Scanning")}</b> · ${num(p.files)} files · ${bytes(p.bytes)}<br><span title="${esc(p.current)}">${esc((p.current || "").slice(-70))}</span>`;
+      clearTimeout(pollTimer); pollTimer = setTimeout(refreshStatus, 2000);
+    } else {
+      btn.disabled = false; btn.textContent = "Scan now";
+      const l = st.last;
+      box.innerHTML = l ? (l.status === "failed"
+        ? `<span class="up">Last scan failed: ${esc(l.error || "")}</span>`
+        : `Last scan <b>${ago(l.started)}</b>${st.next_run ? " · next " + date(st.next_run) : ""}`) : "No scans yet";
+      if (S.wasRunning) { S.wasRunning = false; await loadScans(true); route(); }
+    }
+    S.wasRunning = p.running;
+  } catch (e) { /* offline */ }
+}
+
+async function loadScans(jumpLatest) {
+  S.scans = await api("/api/scans");
+  const done = S.scans.filter((s) => s.status === "done");
+  if (jumpLatest || !S.scan || !done.find((s) => s.id === S.scan)) S.scan = done.length ? done[done.length - 1].id : null;
+}
+
+/* ---------- routing ---------- */
+function go(view, opts = {}) {
+  S.view = view;
+  if ("dir" in opts) S.dir = opts.dir;
+  if ("histPath" in opts) S.histPath = opts.histPath;
+  if (view !== "usage" && !("dir" in opts)) { /* keep folder position */ }
+  if (view === "usage" || view === "types") S.sort = { key: "size", desc: true };
+  route();
+}
+
+async function route() {
+  document.querySelectorAll(".sidebar button").forEach((b) => b.classList.toggle("active", b.dataset.view === S.view));
+  const h = [S.view, S.scan || "", S.view === "usage" && S.dir ? S.dir : "", S.view === "history" ? encodeURIComponent(S.histPath) : ""].join("/");
+  if (location.hash.slice(1) !== h) history.replaceState(null, "", "#" + h);
+  renderTimeline();
+  if (!S.scan) {
+    const running = S.status && S.status.progress.running;
+    main.innerHTML = `<div class="empty"><p style="font-size:16px">No report yet.</p>
+      <p>${running ? "The first scan is running — results appear here when it finishes." : 'Press <b>Scan now</b> to create the first report, or wait for the nightly scan.'}</p></div>`;
+    return;
+  }
+  try {
+    await VIEWS[S.view]();
+  } catch (e) {
+    main.innerHTML = `<div class="empty">${esc(e.message)}</div>`;
+  }
+}
+
+function readHash() {
+  const [v, scan, dir, hp] = location.hash.slice(1).split("/");
+  if (v && VIEWS[v]) S.view = v;
+  if (scan) S.scan = +scan;
+  S.dir = dir ? +dir : null;
+  if (hp) S.histPath = decodeURIComponent(hp);
+}
+
+/* ---------- theme ---------- */
+function applyTheme(t) {
+  if (t) document.documentElement.dataset.theme = t; else delete document.documentElement.dataset.theme;
+}
+try { applyTheme(localStorage.getItem("ss-theme")); } catch (_) { /* ignore */ }
+$("#themebtn").addEventListener("click", () => {
+  const dark = document.documentElement.dataset.theme
+    ? document.documentElement.dataset.theme === "dark"
+    : matchMedia("(prefers-color-scheme: dark)").matches;
+  const t = dark ? "light" : "dark";
+  applyTheme(t);
+  try { localStorage.setItem("ss-theme", t); } catch (_) { /* ignore */ }
+});
+
+/* ---------- init ---------- */
+document.querySelectorAll(".sidebar button").forEach((b) => b.addEventListener("click", () => {
+  const v = b.dataset.view;
+  if (v === "usage" && S.view === "usage") S.dir = null; // clicking Usage again returns to All Shares
+  if (v === "history") S.histPath = "";
+  go(v);
+}));
+$("#scanbtn").addEventListener("click", async () => {
+  try { await api("/api/scan", { method: "POST" }); S.wasRunning = true; } catch (e) { $("#scanstate").textContent = e.message; }
+  refreshStatus();
+});
+
+(async function init() {
+  readHash();
+  await refreshStatus();
+  await loadScans(false);
+  readHash();
+  if (!S.scans.find((s) => s.id === S.scan && s.status === "done")) {
+    const done = S.scans.filter((s) => s.status === "done");
+    S.scan = done.length ? done[done.length - 1].id : null;
+  }
+  route();
+  setInterval(refreshStatus, 60000);
+  window.addEventListener("hashchange", () => {
+    const before = [S.view, S.scan, S.dir, S.histPath].join("|");
+    readHash();
+    if ([S.view, S.scan, S.dir, S.histPath].join("|") !== before) route();
+  });
+})();

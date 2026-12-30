@@ -1,0 +1,25 @@
+services:
+  storagescope:
+    image: ghcr.io/ryeshulas/storagescope:latest
+    # or build on the NAS from a clone of the repo:
+    # build: .
+    container_name: storagescope
+    restart: unless-stopped
+    # Needed so btrfs-progs can read snapshot sizes (quota groups / extent data).
+    # The NAS folders are still mounted read-only below.
+    privileged: true
+    ports:
+      - "8096:8080"
+    environment:
+      - TZ=America/Los_Angeles
+      - SCAN_TIME=02:00           # nightly scan, 24h clock; empty = manual only
+      - SCAN_ON_START=true        # run the first scan as soon as the container starts
+      - DUPLICATES=true
+      - DUP_MIN_SIZE_MB=1         # ignore files smaller than this when looking for duplicates
+      - KEEP_SCANS=90             # reports kept on the timeline
+      - KEEP_FULL_SCANS=14        # newest reports that keep every folder level
+      # - EXCLUDE=@docker,#recycle   # names or paths to skip entirely
+    volumes:
+      - /volume1:/scan/volume1:ro
+      - /volume2:/scan/volume2:ro
+      - /volume2/docker/storagescope:/data   # adjust to your appdata folder
