@@ -90,7 +90,7 @@ const FOLDER_INFO = {
   "@synologyapplicationservice": "Data of Synology Application Service, which gives other Synology apps shared features such as notifications and profile settings.",
   "@s2s": "Working data of Shared Folder Sync, which copies shared folders to another Synology.",
   "@config_backup": "Backups of the DSM system configuration (settings, not your files).",
-  "@synoscim": "An internal DSM system folder associated with system management and hardware/service state monitoring.",
+  "@synoscim": "Probably data of Synology's user account service (SCIM is a standard for sharing account details between apps).",
   // UGREEN
   "@thumbnail": "Previews of photos and videos made by UGOS.",
   "@exif": "Photo details read by UGOS, such as date, camera and location.",
