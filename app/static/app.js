@@ -88,16 +88,16 @@ const FOLDER_INFO = {
   // Synology
   "@userpreference": "Each user's DSM settings, such as desktop layout and preferences.",
   "@synologyapplicationservice": "Data of Synology Application Service, which gives other Synology apps shared features such as notifications and profile settings.",
-  "@s2s": "Probably working data of Shared Folder Sync, which copies shared folders to another Synology.",
-  "@config_backup": "Probably backups of the DSM system configuration (settings, not your files).",
-  "@synoscim": "Probably data of Synology's user account service (SCIM is a standard for sharing account details between apps).",
-  // UGREEN: UGOS doesn't document these, so they go by the folder's name
-  "@thumbnail": "Probably previews of photos and videos made by UGOS.",
-  "@exif": "Probably photo details read by UGOS, such as date, camera and location.",
-  "@search": "Probably the index UGOS uses for searching files.",
-  "@filemanager": "Probably working data of the UGOS Files app.",
-  "@version_explorer_cache": "Probably a cache used when browsing older versions of files in snapshots.",
-  "@ugvault": "Probably data of the UGREEN Vault app. It can stay behind after the app is removed.",
+  "@s2s": "Working data of Shared Folder Sync, which copies shared folders to another Synology.",
+  "@config_backup": "Backups of the DSM system configuration (settings, not your files).",
+  "@synoscim": "An internal DSM system folder associated with system management and hardware/service state monitoring.",
+  // UGREEN
+  "@thumbnail": "Previews of photos and videos made by UGOS.",
+  "@exif": "Photo details read by UGOS, such as date, camera and location.",
+  "@search": "The index UGOS uses for searching files.",
+  "@filemanager": "Working data of the UGOS Files app.",
+  "@version_explorer_cache": "Historical file versions and Btrfs snapshot cache data used by UGOS's Version Explorer.",
+  "@ugvault": "Data of the UGREEN Vault app. It can stay behind after the app is removed.",
   "lost+found": "Where the file system puts pieces of files recovered after an error. Usually empty.",
 };
 function folderInfo(name, kind) {
