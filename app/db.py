@@ -34,7 +34,8 @@ CREATE INDEX IF NOT EXISTS dirs_parent ON dirs(scan_id, parent_id);
 CREATE INDEX IF NOT EXISTS dirs_path ON dirs(scan_id, path);
 CREATE INDEX IF NOT EXISTS dirs_path_only ON dirs(path);
 CREATE TABLE IF NOT EXISTS filetypes (
-    scan_id INTEGER, share TEXT, category TEXT, ext TEXT, files INTEGER, size INTEGER
+    scan_id INTEGER, share TEXT, category TEXT, ext TEXT, files INTEGER, size INTEGER,
+    volume TEXT DEFAULT ''       -- volume folder name; '' = unknown (reports from before this column)
 );
 CREATE INDEX IF NOT EXISTS ft_scan ON filetypes(scan_id);
 -- kind: largest | oldest | newest | accessed
@@ -74,8 +75,29 @@ def connect():
 def init():
     conn = connect()
     conn.executescript(SCHEMA)
+    _add_filetype_volume(conn)
     # A scan that was running when the container stopped will never finish.
     conn.execute("UPDATE scans SET status='failed', error='interrupted' WHERE status='running'")
+    conn.commit()
+
+
+def _add_filetype_volume(conn):
+    """Upgrade databases made before file types were stored per volume. A share
+    name that exists on one volume only tells us the volume; others stay ''."""
+    if any(c["name"] == "volume" for c in conn.execute("PRAGMA table_info(filetypes)")):
+        return
+    conn.execute("ALTER TABLE filetypes ADD COLUMN volume TEXT DEFAULT ''")
+    for (sid,) in conn.execute("SELECT DISTINCT scan_id FROM filetypes").fetchall():
+        vols = [r[0] for r in conn.execute("SELECT path FROM volumes WHERE scan_id=?", (sid,))]
+        if len(vols) == 1:
+            conn.execute("UPDATE filetypes SET volume=? WHERE scan_id=?", (vols[0], sid))
+            continue
+        where = {}
+        for name, path in conn.execute(
+                "SELECT name,path FROM dirs WHERE scan_id=? AND depth=1 AND kind='share'", (sid,)):
+            where.setdefault(name, set()).add(path.split("/", 1)[0])
+        conn.executemany("UPDATE filetypes SET volume=? WHERE scan_id=? AND share=?",
+                         [(next(iter(v)), sid, name) for name, v in where.items() if len(v) == 1])
     conn.commit()
 
 

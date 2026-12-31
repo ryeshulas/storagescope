@@ -1,0 +1,22 @@
+# StorageScope on a Synology NAS (Container Manager -> Project).
+# Create the data folder first, and adjust the volumes to match your NAS.
+services:
+  storagescope:
+    image: ghcr.io/ryeshulas/storagescope:latest
+    container_name: storagescope
+    restart: unless-stopped
+    # Needed to read snapshot sizes. The NAS folders are mounted read-only below.
+    privileged: true
+    ports:
+      - "8096:8080"
+    environment:
+      - TZ=America/Los_Angeles
+      - SCAN_TIME=02:00
+      - SCAN_ON_START=true
+      # @docker: image layers that would be counted many times over.
+      # #snapshot: a second view of the snapshots already measured in @sharesnap.
+      - EXCLUDE=@docker,#snapshot
+    volumes:
+      - /volume1:/scan/volume1:ro
+      # - /volume2:/scan/volume2:ro
+      - /volume1/docker/storagescope:/data

@@ -140,7 +140,7 @@ class Scanner:
             self.seen_links.add(key)
         size = st.st_size
         ext, cat = split_ext(entry.name)
-        t = self.ft[(share, cat, ext)]
+        t = self.ft[(share, cat, ext, rel.split("/", 1)[0])]
         t[0] += 1
         t[1] += size
         P = PROGRESS
@@ -427,8 +427,8 @@ class Scanner:
             for (rel, share, cat, size, mt, at) in top.items():
                 rows.append((self.scan_id, kind, rel, share, cat, size, mt, at))
         self.conn.executemany("INSERT INTO topfiles VALUES (?,?,?,?,?,?,?,?)", rows)
-        self.conn.executemany("INSERT INTO filetypes VALUES (?,?,?,?,?,?)",
-                              [(self.scan_id, s, c, e, v[0], v[1]) for (s, c, e), v in self.ft.items()])
+        self.conn.executemany("INSERT INTO filetypes (scan_id,share,category,ext,files,size,volume) VALUES (?,?,?,?,?,?,?)",
+                              [(self.scan_id, s, c, e, v[0], v[1], vol) for (s, c, e, vol), v in self.ft.items()])
 
 
 def start_scan():

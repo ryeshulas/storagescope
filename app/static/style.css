@@ -51,6 +51,11 @@ button { font: inherit; color: inherit; }
 .btn.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
 .btn.primary:disabled { opacity: .55; cursor: default; }
 .btn.icon { padding: 6px 9px; }
+.systems { display: flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; margin-left: 8px; }
+.systems[hidden] { display: none; }
+.systems button { border: 0; background: var(--panel-2); padding: 6px 14px; cursor: pointer; white-space: nowrap; }
+.systems button + button { border-left: 1px solid var(--line); }
+.systems button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
 
 /* layout */
 .body { flex: 1; display: flex; min-height: 0; }
@@ -139,6 +144,16 @@ td.path { white-space: normal; word-break: break-all; font-size: 13px; }
 .kv { display: grid; grid-template-columns: auto 1fr; gap: 4px 16px; font-size: 13px; }
 .kv dt { color: var(--muted); } .kv dd { margin: 0; }
 
+.volcard { cursor: pointer; }
+.volcard:hover, .volcard:focus-visible { border-color: var(--accent); outline: none; }
+.sysblock { margin-bottom: 20px; }
+.sysblock h2, .volblock h2, .dethead { margin: 0 0 10px; font-size: 16px; font-weight: 600; }
+.sysblock h2 span, .volblock h2 span { font-size: 13px; font-weight: 400; margin-left: 6px; }
+.dethead + .grid { margin-top: 0 !important; }
+.volblock + .volblock { margin-top: 28px; padding-top: 20px; border-top: 1px solid var(--line); }
+.volblock h2 a { cursor: pointer; }
+.volblock h2 a:hover { color: var(--accent); }
+
 /* duplicates */
 .dupgroup { margin-bottom: 10px; }
 .dupgroup summary { list-style: none; cursor: pointer; padding: 10px 14px; display: flex; gap: 14px; align-items: center; }
@@ -184,6 +199,9 @@ td.path { white-space: normal; word-break: break-all; font-size: 13px; }
   .navhead { display: none; }
   .main { padding: 12px 16px; }
   .scanstate { display: none; }
+  .titlebar { flex-wrap: wrap; }
+  .systems { order: 1; width: 100%; margin: 0; }
+  .systems button { flex: 1; }
   .titlebar .btn.primary { margin-left: auto; }
   td.name { max-width: 180px; }
 }

@@ -6,11 +6,11 @@ import threading
 import time
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import config, db, scanner
+from . import config, db, peers, scanner
 from .filetypes import ORDER
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -183,13 +183,14 @@ def filetypes(scan: int | None = None, share: str | None = None, category: str |
         where += " AND share=?"
         args.append(share)
     if category:
-        rows = q(f"SELECT CASE ext WHEN '' THEN '(no extension)' ELSE ext END AS name, SUM(files) AS files,"
-                 f" SUM(size) AS size FROM filetypes WHERE {where} AND category=? GROUP BY ext ORDER BY size DESC",
+        rows = q(f"SELECT CASE ext WHEN '' THEN '(no extension)' ELSE ext END AS name, volume, SUM(files) AS files,"
+                 f" SUM(size) AS size FROM filetypes WHERE {where} AND category=? GROUP BY volume, ext ORDER BY size DESC",
                  *args, category)
     else:
-        rows = q(f"SELECT category AS name, SUM(files) AS files, SUM(size) AS size FROM filetypes WHERE {where}"
-                 f" GROUP BY category ORDER BY size DESC", *args)
-    return {"rows": rows, "order": ORDER}
+        rows = q(f"SELECT category AS name, volume, SUM(files) AS files, SUM(size) AS size FROM filetypes WHERE {where}"
+                 f" GROUP BY volume, category ORDER BY size DESC", *args)
+    vols = q("SELECT path,label FROM volumes WHERE scan_id=? ORDER BY label", sid)
+    return {"rows": rows, "order": ORDER, "volumes": vols}
 
 
 @app.get("/api/files")
@@ -249,6 +250,27 @@ def history_top(n: int = 8):
         series.append({"name": t["name"], "volume": t["volume"], "path": t["path"],
                        "points": [pts.get(s["id"]) for s in scans_]})
     return {"series": series, "scans": scans_}
+
+
+# ---------------- other systems ----------------
+@app.get("/api/systems")
+def systems():
+    """This system (id 0) and the linked ones, in PEERS order."""
+    return [{"id": i, "name": n} for i, n in
+            enumerate([config.SYSTEM_NAME] + [p["name"] for p in config.PEERS])]
+
+
+@app.api_route("/api/peer/{pid}/{path:path}", methods=["GET", "POST"])
+def peer(pid: int, path: str, request: Request):
+    if not 1 <= pid <= len(config.PEERS):
+        raise HTTPException(404, "Unknown system")
+    if not peers.allowed(request.method, path):
+        raise HTTPException(404, "Not available for linked systems")
+    try:
+        code, body = peers.fetch(config.PEERS[pid - 1], request.method, path, request.url.query)
+    except peers.PeerError as ex:
+        raise HTTPException(502, str(ex)) from ex
+    return Response(body, status_code=code, media_type="application/json")
 
 
 # ---------------- UI ----------------

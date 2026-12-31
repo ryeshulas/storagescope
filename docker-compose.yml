@@ -19,6 +19,9 @@ services:
       - KEEP_SCANS=90             # reports kept on the timeline
       - KEEP_FULL_SCANS=14        # newest reports that keep every folder level
       # - EXCLUDE=@docker,#recycle   # names or paths to skip entirely
+      # Show other NAS systems that run StorageScope on this page too:
+      # - SYSTEM_NAME=UGREEN
+      # - PEERS=Synology=http://192.168.1.20:8096
     volumes:
       - /volume1:/scan/volume1:ro
       - /volume2:/scan/volume2:ro

@@ -1,5 +1,9 @@
 """Settings, all from environment variables."""
+import logging
 import os
+from urllib.parse import urlsplit
+
+log = logging.getLogger("storagescope.config")
 
 
 def _int(name, default):
@@ -27,7 +31,7 @@ SCAN_ON_START = _bool("SCAN_ON_START", False)
 EXCLUDE = [p.strip() for p in os.environ.get("EXCLUDE", "").split(",") if p.strip()]
 
 # Folder names treated as Btrfs snapshot containers (measured, not walked).
-SNAPSHOT_DIRS = [p.strip() for p in os.environ.get("SNAPSHOT_DIRS", "@snapshot,.snapshots").split(",") if p.strip()]
+SNAPSHOT_DIRS = [p.strip() for p in os.environ.get("SNAPSHOT_DIRS", "@snapshot,@sharesnap,.snapshots").split(",") if p.strip()]
 MEASURE_SNAPSHOTS = _bool("MEASURE_SNAPSHOTS", True)
 # Fallback per-snapshot `btrfs filesystem du` timeout (only used when quotas are off).
 SNAPSHOT_DU_TIMEOUT = _int("SNAPSHOT_DU_TIMEOUT", 900)
@@ -48,3 +52,33 @@ HISTORY_DEPTH = _int("HISTORY_DEPTH", 3)        # folder depth kept for older sc
 SHOW_UNACCOUNTED = _bool("SHOW_UNACCOUNTED", True)
 
 PORT = _int("PORT", 8080)
+
+# Several NAS systems on one page: this one's name, and the others as
+# "Name=http://host:port", comma-separated.
+SYSTEM_NAME = os.environ.get("SYSTEM_NAME", "").strip() or "This NAS"
+
+
+def _peers(raw):
+    out = []
+    for item in (p.strip() for p in raw.split(",")):
+        name, sep, url = item.partition("=")
+        if not sep or "://" in name:
+            name, url = "", item
+        url = url.strip().rstrip("/")
+        if not url:
+            continue
+        if "://" not in url:
+            url = "http://" + url
+        parts = urlsplit(url)
+        try:
+            valid = parts.scheme in ("http", "https") and parts.hostname and (parts.port or True)
+        except ValueError:
+            valid = False
+        if not valid:
+            log.warning("ignoring invalid PEERS entry: %s", item)
+            continue
+        out.append({"name": name.strip() or parts.hostname, "url": url})
+    return out
+
+
+PEERS = _peers(os.environ.get("PEERS", ""))

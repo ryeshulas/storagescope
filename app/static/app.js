@@ -13,6 +13,7 @@ const TYPE_COLOR = {
 const S = {
   view: "overview", scan: null, scans: [], dir: null, share: "", category: "", typeCat: "",
   sort: { key: "size", desc: true }, histPath: "", status: null,
+  sys: 0, systems: [{ id: 0, name: "" }], vol: "", error: "", seq: 0,
 };
 const $ = (sel) => document.querySelector(sel);
 const main = $("#main");
@@ -47,7 +48,21 @@ function ago(ts) {
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const nasPath = (p) => "/" + p;
 
-async function api(path, opts) {
+const multi = () => S.systems.length > 1;
+const sysName = () => (S.systems.find((s) => s.id === S.sys) || {}).name || "";
+/* path on a given system: linked ones are reached through this server */
+const sysPath = (sys, path) => (sys ? path.replace("/api/", `/api/peer/${sys}/`) : path);
+
+class Stale extends Error {}
+/* Calls the selected system. An answer that arrives after the user moved on is
+   dropped, so a slow NAS can't overwrite the page. bg = not tied to the open view. */
+async function api(path, { bg, ...opts } = {}) {
+  const { sys, seq } = S;
+  try { return await request(sysPath(sys, path), opts); } finally {
+    if (S.sys !== sys || (!bg && S.seq !== seq)) throw new Stale(); // eslint-disable-line no-unsafe-finally
+  }
+}
+async function request(path, opts) {
   const r = await fetch(path, opts);
   if (!r.ok) {
     let msg = r.statusText;
@@ -67,7 +82,7 @@ function moveTip(e) {
 function hideTip() { tip.hidden = true; }
 
 /* ---------- pie ---------- */
-function pie(rows, { colorOf, onClick, label } = {}) {
+function pie(rows, { colorOf, onClick, label, scope = document } = {}) {
   const total = rows.reduce((a, r) => a + Math.max(0, r.size), 0);
   const NS = "http://www.w3.org/2000/svg";
   const svg = document.createElementNS(NS, "svg");
@@ -95,7 +110,7 @@ function pie(rows, { colorOf, onClick, label } = {}) {
     el.dataset.i = i;
     el.addEventListener("mouseenter", (e) => {
       svg.classList.add("hovering"); el.classList.add("hot");
-      document.querySelectorAll(`tr[data-i="${i}"]`).forEach((t) => t.classList.add("hot"));
+      scope.querySelectorAll(`tr[data-i="${i}"]`).forEach((t) => t.classList.add("hot"));
       showTip(e, `<b>${esc(label ? label(r) : r.name)}</b><br>${bytes(r.size)} · ${(frac * 100).toFixed(1)}%`);
     });
     el.addEventListener("mousemove", moveTip);
@@ -144,13 +159,12 @@ function bindSort(root, rerender) {
 /* ---------- views ---------- */
 const VIEWS = {};
 
-VIEWS.overview = async () => {
-  const d = await api(withScan("/api/overview"));
-  const sc = d.scan;
-  const vols = d.volumes.map((v) => {
+function volumeCards(d, sys) {
+  return d.volumes.map((v) => {
     const other = Math.max(0, v.used - v.files_size - v.snapshot_size);
     const pct = (x) => (100 * x / v.total).toFixed(2) + "%";
-    return `<div class="card"><h3>${esc(v.label)} <span class="muted">${bytes(v.total)}</span></h3><div class="pad">
+    return `<div class="card volcard" role="button" tabindex="0" data-sys="${sys}" data-vol="${esc(v.path)}" title="Open usage for ${esc(v.label)}">
+      <h3>${esc(v.label)} <span class="linkbtn">Open usage →</span></h3><div class="pad">
       <div class="big">${bytes(v.used)} <span class="muted" style="font-size:14px;font-weight:400">used of ${bytes(v.total)} (${(100 * v.used / v.total).toFixed(0)}%)</span></div>
       <div class="capbar">
         <span style="width:${pct(v.files_size)};background:#1a7fe0" title="Files"></span>
@@ -164,6 +178,52 @@ VIEWS.overview = async () => {
         <span><i class="sw" style="background:var(--panel-2);border:1px solid var(--line)"></i>Free <b>${bytes(v.free)}</b></span>
       </div></div></div>`;
   }).join("");
+}
+function bindVolumeCards(root) {
+  root.querySelectorAll(".volcard").forEach((c) => {
+    const open = () => openSystem(+c.dataset.sys, "usage", { dir: null, vol: c.dataset.vol });
+    c.addEventListener("click", open);
+    c.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); } });
+  });
+}
+
+VIEWS.overview = async () => {
+  if (!multi()) {
+    const d = await api(withScan("/api/overview"));
+    main.innerHTML = `<div class="grid">${volumeCards(d, S.sys)}</div>` + overviewDetails(d);
+    bindVolumeCards(main);
+    bindOverviewDetails();
+    return;
+  }
+  // Every system's volumes, then the details of the selected one. Each part fills
+  // in when its system answers, so one that is switched off doesn't hold up the rest.
+  main.innerHTML = S.systems.map((s) => `<section class="sysblock" data-sys="${s.id}">
+      <h2>${esc(s.name)} <span class="muted"></span></h2><div class="sysbody muted">Loading…</div></section>`).join("")
+    + '<div id="details"></div>';
+  const { seq } = S;
+  await Promise.all(S.systems.map(async (s) => {
+    const own = s.id === S.sys;
+    const block = main.querySelector(`.sysblock[data-sys="${s.id}"]`);
+    const body = block.querySelector(".sysbody");
+    try {
+      const d = await request(sysPath(s.id, own ? withScan("/api/overview") : "/api/overview"));
+      if (S.seq !== seq) return;
+      block.querySelector("h2 span").textContent = `${own && S.scan !== latestDone() ? "report from" : "scanned"} ${ago(d.scan.started)}`;
+      body.className = "sysbody grid";
+      body.innerHTML = volumeCards(d, s.id);
+      bindVolumeCards(body);
+      if (own) {
+        $("#details").innerHTML = `<h2 class="dethead">${esc(s.name)} details</h2>` + overviewDetails(d);
+        bindOverviewDetails();
+      }
+    } catch (e) {
+      if (S.seq === seq) { body.className = "sysbody note"; body.textContent = e.message; }
+    }
+  }));
+};
+
+function overviewDetails(d) {
+  const sc = d.scan;
   const max = Math.max(1, ...d.top.map((t) => t.size));
   const top = d.top.slice(0, 10).map((t, i) => `
     <div class="rowbar" data-id="${t.id}" data-kind="${t.kind}">
@@ -178,8 +238,7 @@ VIEWS.overview = async () => {
   const snapNote = sc.snapshot_method === "qgroup" ? "Btrfs quota groups (exact)"
     : sc.snapshot_method === "du" ? "btrfs filesystem du (exact, slower)"
     : sc.snapshot_method === "mixed" ? "quota groups + filesystem du" : "not measured";
-  main.innerHTML = `
-    <div class="grid">${vols}</div>
+  return `
     <div class="grid" style="margin-top:16px">
       <div class="card"><h3>Largest shared folders <button class="linkbtn" data-go="usage">Open Usage →</button></h3><div class="pad">${top || '<span class="muted">No data</span>'}</div></div>
       <div class="card"><h3>Biggest changes since previous scan</h3>${growth}</div>
@@ -195,56 +254,92 @@ VIEWS.overview = async () => {
         <dt>Next scan</dt><dd>${S.status && S.status.next_run ? date(S.status.next_run) : "manual only"}</dd>
       </dl></div></div>
     </div>`;
+}
+function bindOverviewDetails() {
   main.querySelectorAll(".rowbar, tr[data-id]").forEach((el) => el.addEventListener("click", () => {
     const k = el.dataset.kind;
     if (k === "other" || k === "files") return;
     go("usage", { dir: +el.dataset.id });
   }));
   main.querySelectorAll("[data-go]").forEach((b) => b.addEventListener("click", (e) => { e.stopPropagation(); go(b.dataset.go); }));
-};
+}
+
+/* rows split per volume, in volume order: [{ vol, label, rows }] */
+function byVolume(rows, volOf, labelOf) {
+  const groups = new Map();
+  rows.forEach((r) => {
+    const vol = volOf(r);
+    if (!groups.has(vol)) groups.set(vol, { vol, label: labelOf(r), rows: [] });
+    groups.get(vol).rows.push(r);
+  });
+  return [...groups.values()].sort((x, y) => !x.vol - !y.vol || x.label.localeCompare(y.label, undefined, { numeric: true }));
+}
+const sum = (rows, key) => rows.reduce((a, r) => a + (r[key] || 0), 0);
+
+/* one pie + table per group; table(group, chartRows) returns the table's HTML */
+function splitBlocks(groups, table, { heading, note = "" }) {
+  return groups.map((g, i) => `<section class="volblock" data-g="${i}">
+      ${heading ? `<h2>${heading(g)} <span class="muted">${bytes(sum(g.rows, "size"))}</span></h2>` : ""}
+      <div class="split">
+        <div class="piebox"><div class="pie"></div>
+          <div class="pietotal"><b>${bytes(sum(g.rows, "size"))}</b>${num(sum(g.rows, "files"))} files</div></div>
+        <div class="card"><table>${table(g)}</table>${note}</div>
+      </div></section>`).join("");
+}
+function drawPies(groups, colorOf, onClick) {
+  main.querySelectorAll(".volblock").forEach((el) => {
+    el.querySelector(".pie").appendChild(pie(groups[+el.dataset.g].chart, { colorOf, onClick, scope: el }));
+  });
+}
 
 VIEWS.usage = async () => {
   const d = await api(withScan("/api/usage" + (S.dir ? "?id=" + S.dir : "")));
-  const crumbs = d.crumbs.map((c, i) => (i < d.crumbs.length - 1
-    ? `<a data-id="${c.id}">${esc(c.name)}</a><span class="sep">›</span>` : `<span>${esc(c.name)}</span>`)).join("");
-  const kids = d.children;
-  const chartRows = pieRows(kids);
+  const atRoot = d.node.kind === "root";
+  const volOf = (r) => r.path.split("/")[0];
+  let groups = atRoot ? byVolume(d.children, volOf, (r) => r.volume) : [{ rows: d.children }];
+  if (atRoot && S.vol) groups = groups.filter((g) => g.vol === S.vol);
+  groups.forEach((g) => { g.chart = pieRows(g.rows); });
+  // Volumes aren't folders in the report, so their breadcrumb is added here.
+  const trail = d.crumbs.map((c) => ({ ...c, vol: "" }));
+  if (!atRoot) trail.splice(1, 0, { id: null, vol: volOf(d.node), name: d.node.volume });
+  else if (S.vol) trail.push({ id: null, vol: S.vol, name: groups.length ? groups[0].label : S.vol });
+  trail[0].id = null;
+  const crumbs = trail.map((c, i) => (i < trail.length - 1
+    ? `<a data-id="${c.id ?? ""}" data-vol="${esc(c.vol)}">${esc(c.name)}</a><span class="sep">›</span>` : `<span>${esc(c.name)}</span>`)).join("");
+  const kids = groups.flatMap((g) => g.rows);
   const colorOf = (r, i) => (r._others ? "#7a8a9c" : KIND_COLOR[r.kind] || COLORS[i % 10]);
   const snapNote = kids.some((k) => k.kind === "snapshots-unmeasured")
     ? '<div class="note">Snapshot folders were found but could not be measured. Make sure the container runs privileged and btrfs-progs can read the volume.</div>'
     : (kids.some((k) => k.kind === "snapshots") || d.node.kind === "snapshots")
       ? '<div class="note">Snapshot sizes are <b>exclusive</b> space: what you would get back by deleting that snapshot. Data shared only between several snapshots is counted in "Unaccounted".</div>' : "";
 
+  const table = (g) => `
+    <thead>${sortHeader([["name", "Folder"], ["files", "File Count", "num"], ["size", "Size", "num"], ["delta", "Change", "num"]])}</thead>
+    <tbody>${sortRows(g.rows).map((r) => {
+      const ci = g.chart.indexOf(r);
+      const col = ci >= 0 ? colorOf(r, ci) : (KIND_COLOR[r.kind] || "#7a8a9c");
+      const tag = r.kind === "snapshots" || r.kind === "snapshots-unmeasured" ? '<span class="kindtag">snapshots</span>'
+        : r.kind === "snapshot" ? '<span class="kindtag">exclusive</span>'
+        : r.kind === "other" ? '<span class="kindtag">metadata / shared</span>' : "";
+      return `<tr class="${r.drill ? "drill" : ""}" data-i="${ci}" data-id="${r.id ?? ""}" data-drill="${r.drill ? 1 : ""}">
+        <td class="name"><i class="sw" style="background:${col}"></i>${esc(r.name)}${tag}</td>
+        <td class="num">${r.kind === "snapshot" || r.kind === "other" ? "—" : num(r.files)}</td>
+        <td class="num">${bytes(r.size)}</td><td class="num">${delta(r.delta)}</td></tr>`;
+    }).join("") || '<tr><td colspan="4" class="muted">Empty folder</td></tr>'}</tbody>`;
+
   const render = () => {
-    const rows = sortRows(kids);
     main.innerHTML = `
       <div class="toolbar">
         <div class="crumbs">${crumbs}</div>
         ${d.node.path ? `<button class="btn" id="trendbtn">Growth history</button>` : ""}
       </div>
       ${snapNote}
-      <div class="split">
-        <div class="piebox"><div id="pie"></div>
-          <div class="pietotal"><b>${bytes(d.node.size)}</b>${num(d.node.files)} files</div></div>
-        <div class="card"><table>
-          <thead>${sortHeader([["name", "Folder"], ["volume", "Location"], ["files", "File Count", "num"], ["size", "Size", "num"], ["delta", "Change", "num"]])}</thead>
-          <tbody>${rows.map((r) => {
-            const ci = chartRows.indexOf(r);
-            const col = ci >= 0 ? colorOf(r, ci) : (KIND_COLOR[r.kind] || "#7a8a9c");
-            const tag = r.kind === "snapshots" || r.kind === "snapshots-unmeasured" ? '<span class="kindtag">snapshots</span>'
-              : r.kind === "snapshot" ? '<span class="kindtag">exclusive</span>'
-              : r.kind === "other" ? '<span class="kindtag">metadata / shared</span>' : "";
-            return `<tr class="${r.drill ? "drill" : ""}" data-i="${ci}" data-id="${r.id ?? ""}" data-drill="${r.drill ? 1 : ""}">
-              <td class="name"><i class="sw" style="background:${col}"></i>${esc(r.name)}${tag}</td>
-              <td>${esc(r.volume)}</td><td class="num">${r.kind === "snapshot" || r.kind === "other" ? "—" : num(r.files)}</td>
-              <td class="num">${bytes(r.size)}</td><td class="num">${delta(r.delta)}</td></tr>`;
-          }).join("") || '<tr><td colspan="5" class="muted">Empty folder</td></tr>'}</tbody></table></div>
-      </div>`;
-    $("#pie").appendChild(pie(chartRows, {
-      colorOf,
-      onClick: (r) => { if (r.drill) go("usage", { dir: r.id }); },
-    }));
-    main.querySelectorAll(".crumbs a").forEach((a) => a.addEventListener("click", () => go("usage", { dir: +a.dataset.id })));
+      ${splitBlocks(groups, table, {
+        heading: atRoot && !S.vol && ((g) => `<a data-id="" data-vol="${esc(g.vol)}">${esc(g.label)}</a>`),
+      }) || '<div class="empty">This volume is not in this report.</div>'}`;
+    drawPies(groups, colorOf, (r) => { if (r.drill) go("usage", { dir: r.id }); });
+    main.querySelectorAll("a[data-vol]").forEach((a) => a.addEventListener("click", () =>
+      go("usage", { dir: +a.dataset.id || null, vol: a.dataset.vol })));
     main.querySelectorAll("tr[data-drill='1']").forEach((tr) => tr.addEventListener("click", () => go("usage", { dir: +tr.dataset.id })));
     const tb = $("#trendbtn");
     if (tb) tb.addEventListener("click", () => go("history", { histPath: d.node.path }));
@@ -267,34 +362,33 @@ VIEWS.types = async () => {
   const share = S.share ? "&share=" + encodeURIComponent(S.share) : "";
   const cat = S.typeCat ? "&category=" + encodeURIComponent(S.typeCat) : "";
   const [d, sel] = await Promise.all([api(withScan("/api/filetypes?x=1" + share + cat)), shareSelect()]);
-  const rows = d.rows;
-  const chartRows = pieRows(rows);
+  const labels = Object.fromEntries(d.volumes.map((v) => [v.path, v.label]));
+  const groups = byVolume(d.rows, (r) => r.volume, (r) => labels[r.volume] || "Not split by volume");
+  if (!groups.length) groups.push({ vol: "", label: "", rows: [] });
+  groups.forEach((g) => { g.chart = pieRows(g.rows); });
   const colorOf = (r, i) => (r._others ? "#7a8a9c" : (!S.typeCat && TYPE_COLOR[r.name]) || COLORS[i % 10]);
-  const total = rows.reduce((a, r) => a + r.size, 0);
-  const files = rows.reduce((a, r) => a + r.files, 0);
+  const table = (g) => `
+    <thead>${sortHeader([["name", S.typeCat ? "Extension" : "File Type"], ["files", "File Count", "num"], ["size", "Size", "num"]])}</thead>
+    <tbody>${sortRows(g.rows).map((r) => {
+      const ci = g.chart.indexOf(r);
+      return `<tr class="${S.typeCat ? "" : "drill"}" data-i="${ci}" data-name="${esc(r.name)}">
+        <td class="name"><i class="sw" style="background:${ci >= 0 ? colorOf(r, ci) : "#7a8a9c"}"></i>${esc(!S.typeCat || r.name === "(no extension)" ? r.name : "." + r.name)}</td>
+        <td class="num">${num(r.files)}</td><td class="num">${bytes(r.size)}</td></tr>`;
+    }).join("") || '<tr><td colspan="3" class="muted">No files</td></tr>'}</tbody>`;
+  const oldNote = groups.some((g) => !g.vol && g.rows.length)
+    ? '<div class="note">This report was made before file types were stored per volume. "Not split by volume" holds folders whose name exists on more than one volume. New scans split everything.</div>' : "";
   const render = () => {
-    const sorted = sortRows(rows);
     main.innerHTML = `
       <div class="toolbar">
         <div class="crumbs">${S.typeCat ? `<a id="alltypes">All file types</a><span class="sep">›</span><span>${esc(S.typeCat)}</span>` : "<span>All file types</span>"}</div>
         ${sel}
       </div>
-      <div class="split">
-        <div class="piebox"><div id="pie"></div><div class="pietotal"><b>${bytes(total)}</b>${num(files)} files</div></div>
-        <div class="card"><table>
-          <thead>${sortHeader([["name", S.typeCat ? "Extension" : "File Type"], ["files", "File Count", "num"], ["size", "Size", "num"]])}</thead>
-          <tbody>${sorted.map((r) => {
-            const ci = chartRows.indexOf(r);
-            return `<tr class="${S.typeCat ? "" : "drill"}" data-i="${ci}" data-name="${esc(r.name)}">
-              <td class="name"><i class="sw" style="background:${ci >= 0 ? colorOf(r, ci) : "#7a8a9c"}"></i>${esc(!S.typeCat || r.name === "(no extension)" ? r.name : "." + r.name)}</td>
-              <td class="num">${num(r.files)}</td><td class="num">${bytes(r.size)}</td></tr>`;
-          }).join("") || '<tr><td colspan="3" class="muted">No files</td></tr>'}</tbody></table>
-          ${S.typeCat ? "" : '<div class="pad muted" style="font-size:12px">Click a file type to see its extensions.</div>'}</div>
-      </div>`;
-    $("#pie").appendChild(pie(chartRows, {
-      colorOf,
-      onClick: (r) => { if (!S.typeCat && !r._others) { S.typeCat = r.name; route(); } },
-    }));
+      ${oldNote}
+      ${splitBlocks(groups, table, {
+        heading: (g) => esc(g.label),
+        note: S.typeCat ? "" : '<div class="pad muted" style="font-size:12px">Click a file type to see its extensions.</div>',
+      })}`;
+    drawPies(groups, colorOf, (r) => { if (!S.typeCat && !r._others) { S.typeCat = r.name; route(); } });
     if (!S.typeCat) main.querySelectorAll("tr[data-name]").forEach((tr) => tr.addEventListener("click", () => { S.typeCat = tr.dataset.name; route(); }));
     const at = $("#alltypes");
     if (at) at.addEventListener("click", () => { S.typeCat = ""; route(); });
@@ -441,10 +535,11 @@ function lineChart(scans, series) {
 }
 
 /* ---------- timeline ---------- */
+const latestDone = () => S.scans.filter((s) => s.status === "done").slice(-1)[0]?.id ?? null;
 function renderTimeline() {
   const el = $("#timeline");
   const scans = S.scans;
-  if (!scans.length) { el.innerHTML = '<div class="tl-head">No scans yet</div>'; return; }
+  if (!scans.length) { el.innerHTML = `<div class="tl-head">${S.error ? "" : "No scans yet"}</div>`; return; }
   const sel = scans.find((s) => s.id === S.scan);
   const t0 = scans[0].started, t1 = scans[scans.length - 1].started;
   const span = Math.max(1, t1 - t0);
@@ -471,7 +566,7 @@ function renderTimeline() {
     }
   }
   el.innerHTML = `
-    <div class="tl-head"><span>Reports</span><span>Viewing <b>${sel ? date(sel.started) : "—"}</b>${S.scan !== scans.filter((s) => s.status === "done").slice(-1)[0]?.id ? ' · <button class="linkbtn" id="tllatest">Go to latest</button>' : ""}</span></div>
+    <div class="tl-head"><span>Reports${multi() ? " · " + esc(sysName()) : ""}</span><span>Viewing <b>${sel ? date(sel.started) : "—"}</b>${S.scan !== latestDone() ? ' · <button class="linkbtn" id="tllatest">Go to latest</button>' : ""}</span></div>
     <div class="tl-track"><div class="tl-inner" style="min-width:${minW}px">
       <div class="tl-line"></div>${ticks}
       ${scans.map((s) => `<button class="tl-dot ${s.status !== "done" ? "failed" : ""} ${s.id === S.scan ? "sel" : ""}" style="left:${pos(s.started)}%"
@@ -482,7 +577,7 @@ function renderTimeline() {
     S.scan = +b.dataset.id; S.dir = null; route();
   }));
   const latest = $("#tllatest");
-  if (latest) latest.addEventListener("click", () => { S.scan = scans.filter((s) => s.status === "done").slice(-1)[0].id; S.dir = null; route(); });
+  if (latest) latest.addEventListener("click", () => { S.scan = latestDone(); S.dir = null; route(); });
   const track = el.querySelector(".tl-track");
   track.scrollLeft = track.scrollWidth;
 }
@@ -491,7 +586,7 @@ function renderTimeline() {
 let pollTimer = null;
 async function refreshStatus() {
   try {
-    const st = await api("/api/status");
+    const st = await api("/api/status", { bg: true });
     S.status = st;
     const p = st.progress, btn = $("#scanbtn"), box = $("#scanstate");
     if (p.running) {
@@ -507,19 +602,54 @@ async function refreshStatus() {
       if (S.wasRunning) { S.wasRunning = false; await loadScans(true); route(); }
     }
     S.wasRunning = p.running;
-  } catch (e) { /* offline */ }
+    if (S.error) { await loadScans(false); route(); } // it is back online
+  } catch (e) {
+    if (e instanceof Stale) return;
+    S.status = null;
+    $("#scanbtn").disabled = true;
+    $("#scanstate").innerHTML = `<span class="up">${multi() ? esc(sysName()) + " is offline" : "Offline"}</span>`;
+  }
 }
 
 async function loadScans(jumpLatest) {
-  S.scans = await api("/api/scans");
-  const done = S.scans.filter((s) => s.status === "done");
-  if (jumpLatest || !S.scan || !done.find((s) => s.id === S.scan)) S.scan = done.length ? done[done.length - 1].id : null;
+  try {
+    S.scans = await api("/api/scans", { bg: true });
+    S.error = "";
+  } catch (e) {
+    if (e instanceof Stale) throw e;
+    S.scans = [];
+    S.error = e.message;
+  }
+  if (jumpLatest || !S.scans.some((s) => s.id === S.scan && s.status === "done")) S.scan = latestDone();
+}
+
+/* ---------- systems ---------- */
+function renderSystems() {
+  const el = $("#systems");
+  el.hidden = !multi();
+  el.innerHTML = S.systems.map((s) =>
+    `<button data-sys="${s.id}" aria-pressed="${s.id === S.sys}">${esc(s.name)}</button>`).join("");
+  el.querySelectorAll("button").forEach((b) => b.addEventListener("click", () => openSystem(+b.dataset.sys, S.view)));
+}
+
+/* show a view on a system; reports, folders and shares differ, so start fresh there */
+async function openSystem(sys, view, opts = {}) {
+  if (sys !== S.sys) {
+    Object.assign(S, { sys, scan: null, scans: [], dir: null, vol: "", share: "", typeCat: "", histPath: "",
+      status: null, error: "", wasRunning: false });
+    S.seq++;
+    clearTimeout(pollTimer);
+    renderSystems();
+    main.innerHTML = '<div class="empty">Loading…</div>';
+    try { await Promise.all([refreshStatus(), loadScans(true)]); } catch (e) { return; } // switched again meanwhile
+  }
+  go(view, opts);
 }
 
 /* ---------- routing ---------- */
 function go(view, opts = {}) {
   S.view = view;
-  if ("dir" in opts) S.dir = opts.dir;
+  if ("dir" in opts) { S.dir = opts.dir; S.vol = opts.vol || ""; }
   if ("histPath" in opts) S.histPath = opts.histPath;
   if (view !== "usage" && !("dir" in opts)) { /* keep folder position */ }
   if (view === "usage" || view === "types") S.sort = { key: "size", desc: true };
@@ -527,11 +657,17 @@ function go(view, opts = {}) {
 }
 
 async function route() {
+  S.seq++;
   document.querySelectorAll(".sidebar button").forEach((b) => b.classList.toggle("active", b.dataset.view === S.view));
-  const h = [S.view, S.scan || "", S.view === "usage" && S.dir ? S.dir : "", S.view === "history" ? encodeURIComponent(S.histPath) : ""].join("/");
+  const h = [S.view, S.scan || "", S.view === "usage" && S.dir ? S.dir : "", S.view === "history" ? encodeURIComponent(S.histPath) : "",
+    S.sys || "", S.view === "usage" ? encodeURIComponent(S.vol) : ""].join("/").replace(/\/+$/, "");
   if (location.hash.slice(1) !== h) history.replaceState(null, "", "#" + h);
   renderTimeline();
-  if (!S.scan) {
+  if (S.error && !(S.view === "overview" && multi())) {
+    main.innerHTML = `<div class="empty">${esc(S.error)}</div>`;
+    return;
+  }
+  if (!S.scan && !(S.view === "overview" && multi())) {
     const running = S.status && S.status.progress.running;
     main.innerHTML = `<div class="empty"><p style="font-size:16px">No report yet.</p>
       <p>${running ? "The first scan is running — results appear here when it finishes." : 'Press <b>Scan now</b> to create the first report, or wait for the nightly scan.'}</p></div>`;
@@ -540,16 +676,18 @@ async function route() {
   try {
     await VIEWS[S.view]();
   } catch (e) {
-    main.innerHTML = `<div class="empty">${esc(e.message)}</div>`;
+    if (!(e instanceof Stale)) main.innerHTML = `<div class="empty">${esc(e.message)}</div>`;
   }
 }
 
 function readHash() {
-  const [v, scan, dir, hp] = location.hash.slice(1).split("/");
+  const [v, scan, dir, hp, sys, vol] = location.hash.slice(1).split("/");
   if (v && VIEWS[v]) S.view = v;
   if (scan) S.scan = +scan;
   S.dir = dir ? +dir : null;
   if (hp) S.histPath = decodeURIComponent(hp);
+  S.vol = vol ? decodeURIComponent(vol) : "";
+  return S.systems.some((s) => s.id === +sys) ? +sys : 0;
 }
 
 /* ---------- theme ---------- */
@@ -569,29 +707,29 @@ $("#themebtn").addEventListener("click", () => {
 /* ---------- init ---------- */
 document.querySelectorAll(".sidebar button").forEach((b) => b.addEventListener("click", () => {
   const v = b.dataset.view;
-  if (v === "usage" && S.view === "usage") S.dir = null; // clicking Usage again returns to All Shares
+  if (v === "usage" && S.view === "usage") { S.dir = null; S.vol = ""; } // clicking Usage again returns to All Shares
   if (v === "history") S.histPath = "";
   go(v);
 }));
 $("#scanbtn").addEventListener("click", async () => {
-  try { await api("/api/scan", { method: "POST" }); S.wasRunning = true; } catch (e) { $("#scanstate").textContent = e.message; }
+  try { await api("/api/scan", { method: "POST", bg: true }); S.wasRunning = true; } catch (e) { $("#scanstate").textContent = e.message; }
   refreshStatus();
 });
 
 (async function init() {
-  readHash();
-  await refreshStatus();
-  await loadScans(false);
-  readHash();
-  if (!S.scans.find((s) => s.id === S.scan && s.status === "done")) {
-    const done = S.scans.filter((s) => s.status === "done");
-    S.scan = done.length ? done[done.length - 1].id : null;
-  }
+  try { S.systems = await request("/api/systems"); } catch (e) { /* server down: shown below */ }
+  S.sys = readHash();
+  renderSystems();
+  await Promise.all([refreshStatus(), loadScans(false)]);
   route();
   setInterval(refreshStatus, 60000);
-  window.addEventListener("hashchange", () => {
-    const before = [S.view, S.scan, S.dir, S.histPath].join("|");
-    readHash();
-    if ([S.view, S.scan, S.dir, S.histPath].join("|") !== before) route();
+  window.addEventListener("hashchange", async () => {
+    const key = () => [S.view, S.scan, S.dir, S.histPath, S.vol].join("|");
+    const before = key();
+    const sys = readHash();
+    if (sys !== S.sys) {
+      const { view, dir, vol, histPath } = S;
+      await openSystem(sys, view, { dir, vol, histPath });
+    } else if (key() !== before) route();
   });
 })();
