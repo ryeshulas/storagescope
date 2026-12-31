@@ -261,7 +261,7 @@ function bindOverviewDetails() {
     if (k === "other" || k === "files") return;
     go("usage", { dir: +el.dataset.id });
   }));
-  main.querySelectorAll("[data-go]").forEach((b) => b.addEventListener("click", (e) => { e.stopPropagation(); go(b.dataset.go); }));
+  main.querySelectorAll("[data-go]").forEach((b) => b.addEventListener("click", (e) => { e.stopPropagation(); go(b.dataset.go, b.dataset.go === "usage" ? { dir: null } : {}); }));
 }
 
 /* rows split per volume, in volume order: [{ vol, label, rows }] */
@@ -791,9 +791,8 @@ $("#themebtn").addEventListener("click", () => {
 /* ---------- init ---------- */
 document.querySelectorAll(".sidebar button").forEach((b) => b.addEventListener("click", () => {
   const v = b.dataset.view;
-  if (v === "usage" && S.view === "usage") { S.dir = null; S.vol = ""; } // clicking Usage again returns to All Shares
   if (v === "history") S.histPath = "";
-  go(v);
+  go(v, v === "usage" ? { dir: null } : {}); // Usage always starts at all volumes
 }));
 $("#scanbtn").addEventListener("click", async () => {
   try { await api("/api/scan", { method: "POST", bg: true }); S.wasRunning = true; } catch (e) { $("#scanstate").textContent = e.message; }
