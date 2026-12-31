@@ -46,7 +46,61 @@ function ago(ts) {
   return Math.round(s / 86400) + " days ago";
 }
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const nasPath = (p) => "/" + p;
+
+/* Synology encrypts the file and folder names inside an encrypted shared folder
+   (eCryptfs), so there is nothing readable to show for them. */
+const ENCRYPTED = /^ECRYPTFS_FNEK_ENCRYPTED\./i;
+const UNKNOWN = "Unknown - encrypted";
+const nice = (name) => (ENCRYPTED.test(name) ? UNKNOWN : name);
+const nicePath = (p) => p.split("/").map(nice).filter((n, i, all) => n !== UNKNOWN || all[i - 1] !== UNKNOWN);
+const nasPath = (p) => "/" + nicePath(p).join("/");
+
+/* ---------- what the NAS's own folders are for ---------- */
+const FOLDER_INFO = {
+  "@eadir": "Thumbnails and extra file details made by Synology's indexing. DSM recreates them when needed.",
+  "@appstore": "Program files of the apps installed on the NAS.",
+  "@appdata": "Data saved by installed apps.",
+  "@appconf": "Settings of installed apps.",
+  "@apphome": "Private home folders used by installed apps.",
+  "@apptemp": "Temporary files of installed apps.",
+  "@appshare": "Files that installed apps share with each other.",
+  "@docker": "Docker's own storage: images, containers and Docker volumes. Clean it up with Docker or Container Manager, never by deleting files here.",
+  "@database": "Databases used by the NAS system and its apps.",
+  "@snapshot": "Snapshots of shared folders. Only the extra space each one takes is counted.",
+  "@sharesnap": "Synology's snapshots of shared folders. Only the extra space each one takes is counted.",
+  "#snapshot": "A browsable view of this folder's snapshots. It takes no extra space itself.",
+  ".snapshots": "Snapshots. Only the extra space each one takes is counted.",
+  "#recycle": "Recycle bin of this shared folder. Deleted files keep using space until it is emptied.",
+  "@recycle": "Recycle bin. Deleted files keep using space until it is emptied.",
+  "@tmp": "Temporary files of the NAS system.",
+  "@autoupdate": "Downloaded system and app updates.",
+  "@download": "Working files of Download Station.",
+  "@iscsi": "iSCSI storage (LUNs): virtual disks used by other computers.",
+  "@synodrive": "Synology Drive's database and older versions of synced files.",
+  "@activebackup": "Working data of Active Backup.",
+  "@img_bkp_cache": "Hyper Backup's cache, used to work out what changed since the last backup.",
+  "@cloudsync": "Cloud Sync's working data.",
+  "@quarantine": "Files set aside by the antivirus app.",
+  "@repository": "Virtual Machine Manager's storage.",
+  "@guestimage": "Virtual Machine Manager's disk images.",
+  "@synofinder-etc-volume": "Universal Search's index and settings.",
+  "@synofinder-log": "Universal Search's logs.",
+  "lost+found": "Where the file system puts pieces of files recovered after an error. Usually empty.",
+};
+function folderInfo(name, kind) {
+  if (ENCRYPTED.test(name)) return "This name is encrypted. The size is right, but the real name can't be read from the encrypted copy on disk.";
+  if (kind === "other") return "Space the volume reports as used that isn't explained by files or by any single snapshot: file system overhead, data shared between snapshots, and folders that were skipped.";
+  const known = FOLDER_INFO[name.toLowerCase()];
+  if (known) return known;
+  const enc = /^@(.+)@$/.exec(name);
+  return enc ? `The encrypted contents of the shared folder "${enc[1]}". Names inside it can't be read here.` : "";
+}
+/* a small "i" when the folder's purpose is known */
+function infoMark(name, kind) {
+  const info = folderInfo(name, kind);
+  return info ? `<button class="info" data-info="${esc(info)}" aria-label="${esc(info)}">i</button>` : "";
+}
+const folderName = (name, kind) => esc(nice(name)) + infoMark(name, kind);
 
 const multi = () => S.systems.length > 1;
 const sysName = () => (S.systems.find((s) => s.id === S.sys) || {}).name || "";
@@ -80,6 +134,25 @@ function moveTip(e) {
   tip.style.left = x + "px"; tip.style.top = (e.clientY + 14) + "px";
 }
 function hideTip() { tip.hidden = true; }
+/* info marks: shown when the mouse is on the folder's name, or on focus or tap */
+document.addEventListener("mouseover", (e) => {
+  const mark = e.target.closest?.(".hasinfo")?.querySelector("[data-info]");
+  if (mark) showTip(e, esc(mark.dataset.info));
+});
+document.addEventListener("mousemove", (e) => { if (!tip.hidden && e.target.closest?.(".hasinfo")?.querySelector("[data-info]")) moveTip(e); });
+document.addEventListener("mouseout", (e) => {
+  const box = e.target.closest?.(".hasinfo");
+  if (box && !box.contains(e.relatedTarget)) hideTip();
+});
+document.addEventListener("focusin", (e) => {
+  if (!e.target.matches("[data-info]")) return;
+  const q = e.target.getBoundingClientRect();
+  showTip({ clientX: q.left, clientY: q.bottom }, esc(e.target.dataset.info));
+});
+document.addEventListener("focusout", (e) => { if (e.target.matches("[data-info]")) hideTip(); });
+document.addEventListener("click", (e) => { // a tap on the mark explains; it doesn't open the folder
+  if (e.target.matches("[data-info]")) { e.stopPropagation(); showTip(e, esc(e.target.dataset.info)); }
+}, true);
 
 /* ---------- pie ---------- */
 function pie(rows, { colorOf, onClick, label, scope = document } = {}) {
@@ -111,7 +184,7 @@ function pie(rows, { colorOf, onClick, label, scope = document } = {}) {
     el.addEventListener("mouseenter", (e) => {
       svg.classList.add("hovering"); el.classList.add("hot");
       scope.querySelectorAll(`tr[data-i="${i}"]`).forEach((t) => t.classList.add("hot"));
-      showTip(e, `<b>${esc(label ? label(r) : r.name)}</b><br>${bytes(r.size)} · ${(frac * 100).toFixed(1)}%`);
+      showTip(e, `<b>${esc(label ? label(r) : nice(r.name))}</b><br>${bytes(r.size)} · ${(frac * 100).toFixed(1)}%`);
     });
     el.addEventListener("mousemove", moveTip);
     el.addEventListener("mouseleave", () => {
@@ -227,13 +300,27 @@ function overviewDetails(d) {
   const max = Math.max(1, ...d.top.map((t) => t.size));
   const top = d.top.slice(0, 10).map((t, i) => `
     <div class="rowbar" data-id="${t.id}" data-kind="${t.kind}">
-      <span class="lbl">${esc(t.name)} <span class="muted">· ${esc(t.volume)}</span></span>
+      <span class="lbl hasinfo">${folderName(t.name, t.kind)} <span class="muted">· ${esc(t.volume)}</span></span>
       <span class="val">${bytes(t.size)}</span>
       <span class="bar"><span style="width:${(100 * t.size / max).toFixed(1)}%;background:${KIND_COLOR[t.kind] || COLORS[i % 10]}"></span></span>
     </div>`).join("");
-  const growth = d.growth.length ? `<table><tbody>${d.growth.map((g) => `
-      <tr class="drill" data-id="${g.id}"><td class="name">${esc(g.path.split("/").slice(1).join(" / "))}</td>
-      <td class="num">${delta(g.delta)}</td></tr>`).join("")}</tbody></table>`
+  // Folders nested inside encrypted ones look the same once their names are hidden: keep the outermost.
+  const seen = new Set();
+  const changes = d.growth.slice().sort((x, y) => x.path.length - y.path.length).filter((g) => {
+    const key = nicePath(g.path).join("/") + "|" + g.delta;
+    return !g.path.split("/").some((n) => ENCRYPTED.test(n)) || (!seen.has(key) && seen.add(key));
+  }).sort((x, y) => Math.abs(y.delta) - Math.abs(x.delta));
+  const growth = changes.length ? `<table class="changes"><tbody>${changes.map((g) => {
+      const before = g.size - g.delta, up = g.delta > 0;
+      const pct = before > 0 ? 100 * Math.abs(g.delta) / before : null;
+      const share = pct == null ? "new" : (pct >= 1000 ? "over 1000" : pct < 0.1 ? "under 0.1" : (up ? "+" : "-") + pct.toFixed(pct < 10 ? 1 : 0)) + "%";
+      const path = nicePath(g.path).slice(1).join(" / ");
+      return `<tr class="drill" data-id="${g.id}">
+        <td class="${up ? "up" : "down"} arrow" aria-label="${up ? "grew" : "shrank"}">${up ? "▲" : "▼"}</td>
+        <td class="folder"><div class="hasinfo" title="${infoMark(g.name) ? "" : esc(path)}">${esc(path)}${infoMark(g.name)}</div>
+          <small class="muted">${bytes(before)} → ${bytes(g.size)}${d.volumes.length > 1 ? " · " + esc(g.volume) : ""}</small></td>
+        <td class="num ${up ? "up" : "down"}">${up ? "+" : "-"}${bytes(Math.abs(g.delta))}<br><small>${share}</small></td></tr>`;
+    }).join("")}</tbody></table>`
     : `<div class="pad muted">${d.previous ? "No folders changed by more than a few KB." : "Shows up after the second scan."}</div>`;
   const snapNote = sc.snapshot_method === "qgroup" ? "Btrfs quota groups (exact)"
     : sc.snapshot_method === "du" ? "btrfs filesystem du (exact, slower)"
@@ -281,6 +368,7 @@ function loadPref(key, fallback) {
   try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch (_) { return fallback; }
 }
 function savePref(key, val) { try { localStorage.setItem(key, JSON.stringify(val)); } catch (_) { /* ignore */ } }
+S.hideEmpty = loadPref("ss-hide-empty", false) === true;
 const TILES = { dir: loadPref("ss-tiles", "cols") === "rows" ? "rows" : "cols" }; // cols = side by side
 const orderKey = () => "ss-tile-order-" + S.sys;
 
@@ -352,14 +440,14 @@ function bindTiles(groups, rerender) {
 }
 
 /* one pie + table per group; table(group) returns the table's HTML */
-function splitBlocks(groups, table, { heading, note = "" }) {
+function splitBlocks(groups, table, { heading, sub, foot = "", note = "" }) {
   const tiled = groups.length > 1;
   const html = groups.map((g, i) => `<section class="volblock" data-g="${i}">
-      ${heading ? `<h2 ${tiled ? 'draggable="true" title="Drag to move this volume"' : ""}>${tiled ? '<span class="grip" aria-hidden="true">⠿</span>' : ""}${heading(g)} <span class="muted">${bytes(sum(g.rows, "size"))}</span>
+      ${heading ? `<h2 ${tiled ? 'draggable="true" title="Drag to move this volume"' : ""}>${tiled ? '<span class="grip" aria-hidden="true">⠿</span>' : ""}${heading(g)} <span class="muted sub">${(sub && sub(g)) || bytes(sum(g.rows, "size"))}</span>
         ${tiled && i ? `<button class="linkbtn" data-move title="Move ${esc(g.label)} before ${esc(groups[i - 1].label)}">${TILES.dir === "cols" ? "← Move left" : "↑ Move up"}</button>` : ""}</h2>` : ""}
       <div class="split">
         <div class="piebox"><div class="pie"></div>
-          <div class="pietotal"><b>${bytes(sum(g.rows, "size"))}</b>${num(sum(g.rows, "files"))} files</div></div>
+          <div class="pietotal"><b>${bytes(sum(g.rows, "size"))}</b>${num(sum(g.rows, "files"))} files${foot}</div></div>
         <div class="card"><table>${table(g)}</table>${note}</div>
       </div></section>`).join("");
   return tiled ? `<div class="voltiles ${TILES.dir}" style="--n:${groups.length}">${html}</div>` : html;
@@ -377,13 +465,17 @@ VIEWS.usage = async () => {
   let groups = atRoot ? byVolume(d.children, volOf, (r) => r.volume) : [{ rows: d.children }];
   if (atRoot && S.vol) groups = groups.filter((g) => g.vol === S.vol);
   groups.forEach((g) => { g.chart = pieRows(g.rows); });
+  const isEmpty = (r) => (r.kind === "share" || r.kind === "dir") && !r.files && !r.size;
+  const empties = sum(d.children.filter((r) => !atRoot || !S.vol || volOf(r) === S.vol).map((r) => ({ n: isEmpty(r) ? 1 : 0 })), "n");
+  const space = (vol) => (d.volumes || []).find((v) => v.path === vol);
+  const here = atRoot ? null : space(volOf(d.node));
   // Volumes aren't folders in the report, so their breadcrumb is added here.
   const trail = d.crumbs.map((c) => ({ ...c, vol: "" }));
   if (!atRoot) trail.splice(1, 0, { id: null, vol: volOf(d.node), name: d.node.volume });
   else if (S.vol) trail.push({ id: null, vol: S.vol, name: groups.length ? groups[0].label : S.vol });
   trail[0].id = null;
   const crumbs = trail.map((c, i) => (i < trail.length - 1
-    ? `<a data-id="${c.id ?? ""}" data-vol="${esc(c.vol)}">${esc(c.name)}</a><span class="sep">›</span>` : `<span>${esc(c.name)}</span>`)).join("");
+    ? `<a data-id="${c.id ?? ""}" data-vol="${esc(c.vol)}">${esc(nice(c.name))}</a><span class="sep">›</span>` : `<span class="hasinfo">${folderName(c.name)}</span>`)).join("");
   const kids = groups.flatMap((g) => g.rows);
   const colorOf = (r, i) => (r._others ? "#7a8a9c" : KIND_COLOR[r.kind] || COLORS[i % 10]);
   const snapNote = kids.some((k) => k.kind === "snapshots-unmeasured")
@@ -393,17 +485,17 @@ VIEWS.usage = async () => {
 
   const table = (g) => `
     <thead>${sortHeader([["name", "Folder"], ["files", "File Count", "num"], ["size", "Size", "num"], ["delta", "Change", "num"]])}</thead>
-    <tbody>${sortRows(g.rows).map((r) => {
+    <tbody>${sortRows(S.hideEmpty ? g.rows.filter((r) => !isEmpty(r)) : g.rows).map((r) => {
       const ci = g.chart.indexOf(r);
       const col = ci >= 0 ? colorOf(r, ci) : (KIND_COLOR[r.kind] || "#7a8a9c");
       const tag = r.kind === "snapshots" || r.kind === "snapshots-unmeasured" ? '<span class="kindtag">snapshots</span>'
         : r.kind === "snapshot" ? '<span class="kindtag">exclusive</span>'
         : r.kind === "other" ? '<span class="kindtag">metadata / shared</span>' : "";
       return `<tr class="${r.drill ? "drill" : ""}" data-i="${ci}" data-id="${r.id ?? ""}" data-drill="${r.drill ? 1 : ""}">
-        <td class="name"><i class="sw" style="background:${col}"></i>${esc(r.name)}${tag}</td>
+        <td class="name"><span class="hasinfo"><i class="sw" style="background:${col}"></i>${folderName(r.name, r.kind)}</span>${tag}</td>
         <td class="num">${r.kind === "snapshot" || r.kind === "other" ? "—" : num(r.files)}</td>
         <td class="num">${bytes(r.size)}</td><td class="num">${delta(r.delta)}</td></tr>`;
-    }).join("") || '<tr><td colspan="4" class="muted">Empty folder</td></tr>'}</tbody>`;
+    }).join("") || '<tr><td colspan="4" class="muted">${g.rows.length ? "Only empty folders here" : "Empty folder"}</td></tr>'}</tbody>`;
 
   orderTiles(groups);
   const render = () => {
@@ -411,11 +503,14 @@ VIEWS.usage = async () => {
       <div class="toolbar">
         <div class="crumbs">${crumbs}</div>
         ${tileButtons(groups)}
+        ${empties ? `<button class="btn" id="emptybtn" aria-pressed="${S.hideEmpty}">${S.hideEmpty ? "Show" : "Hide"} ${num(empties)} empty folder${empties === 1 ? "" : "s"}</button>` : ""}
         ${d.node.path ? `<button class="btn" id="trendbtn">Growth history</button>` : ""}
       </div>
       ${snapNote}
       ${splitBlocks(groups, table, {
-        heading: atRoot && !S.vol && ((g) => `<a data-id="" data-vol="${esc(g.vol)}">${esc(g.label)}</a>`),
+        heading: atRoot && ((g) => (S.vol ? esc(g.label) : `<a data-id="" data-vol="${esc(g.vol)}">${esc(g.label)}</a>`)),
+        sub: (g) => { const v = space(g.vol); return v ? `${bytes(v.used)} used · <b>${bytes(v.free)} free</b> of ${bytes(v.total)}` : ""; },
+        foot: here ? `<div>${bytes(here.free)} free on ${esc(here.label)}</div>` : "",
       }) || '<div class="empty">This volume is not in this report.</div>'}`;
     bindTiles(groups, render);
     drawPies(groups, colorOf, (r) => { if (r.drill) go("usage", { dir: r.id }); });
@@ -424,6 +519,8 @@ VIEWS.usage = async () => {
     main.querySelectorAll("tr[data-drill='1']").forEach((tr) => tr.addEventListener("click", () => go("usage", { dir: +tr.dataset.id })));
     const tb = $("#trendbtn");
     if (tb) tb.addEventListener("click", () => go("history", { histPath: d.node.path }));
+    const eb = $("#emptybtn");
+    if (eb) eb.addEventListener("click", () => { S.hideEmpty = !S.hideEmpty; savePref("ss-hide-empty", S.hideEmpty); render(); });
     bindSort(main, render);
   };
   render();
@@ -531,7 +628,7 @@ VIEWS.oldest = () => { S.sort = { key: "mtime", desc: false }; return fileView("
 VIEWS.dups = async () => {
   const [d, sel] = await Promise.all([
     api(withScan("/api/duplicates?limit=500" + (S.share ? "&share=" + encodeURIComponent(S.share) : ""))), shareSelect()]);
-  const fname = (p) => p.split("/").pop();
+  const fname = (p) => nice(p.split("/").pop());
   main.innerHTML = `
     <div class="toolbar"><div class="crumbs"><span>Duplicate files</span></div>${sel}</div>
     <div class="stat">
@@ -554,8 +651,8 @@ VIEWS.history = async () => {
   if (S.histPath) {
     const pts = await api("/api/history?path=" + encodeURIComponent(S.histPath));
     scans = pts.map((p) => ({ id: p.scan_id, started: p.started }));
-    series = [{ name: S.histPath.split("/").slice(1).join(" / ") || "All shares", points: pts.map((p) => p.size) }];
-    title = "/" + S.histPath;
+    series = [{ name: nicePath(S.histPath).slice(1).join(" / ") || "All shares", points: pts.map((p) => p.size) }];
+    title = nasPath(S.histPath);
   } else {
     const d = await api("/api/history/top");
     scans = d.scans;
@@ -668,10 +765,18 @@ function renderTimeline() {
 
 /* ---------- scan status ---------- */
 let pollTimer = null;
+/* this page's version, plus the selected linked system's when it differs */
+function showVersion(st) {
+  const el = $("#version"), { version, build } = el.dataset;
+  const other = S.sys && st.version !== version ? ` · ${sysName()} ${st.version ? "v" + st.version : "older version"}` : "";
+  el.textContent = "v" + version + other;
+  if (!S.sys) $("#updated").hidden = st.version === version && st.build === build;
+}
 async function refreshStatus() {
   try {
     const st = await api("/api/status", { bg: true });
     S.status = st;
+    showVersion(st);
     const p = st.progress, btn = $("#scanbtn"), box = $("#scanstate");
     if (p.running) {
       btn.disabled = true; btn.textContent = "Scanning…";
@@ -789,6 +894,7 @@ $("#themebtn").addEventListener("click", () => {
 });
 
 /* ---------- init ---------- */
+$("#reload").addEventListener("click", () => location.reload());
 document.querySelectorAll(".sidebar button").forEach((b) => b.addEventListener("click", () => {
   const v = b.dataset.view;
   if (v === "history") S.histPath = "";

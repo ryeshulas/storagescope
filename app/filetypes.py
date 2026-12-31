@@ -23,6 +23,8 @@ ORDER = list(CATEGORIES.keys()) + ["Other"]
 def split_ext(name: str):
     """Return (ext, category) for a file name. Handles .vma.zst / .tar.gz style names."""
     low = name.lower()
+    if low.startswith("ecryptfs_fnek_encrypted."):  # encrypted name: a dot in it is not an extension
+        return "", "Other"
     dot = low.rfind(".")
     if dot <= 0 or dot == len(low) - 1:
         return "", "Other"

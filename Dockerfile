@@ -8,6 +8,7 @@ RUN apt-get update \
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
+COPY VERSION .
 COPY app ./app
 
 ENV SCAN_ROOT=/scan \
@@ -16,6 +17,10 @@ ENV SCAN_ROOT=/scan \
     PYTHONUNBUFFERED=1
 EXPOSE 8080
 VOLUME ["/data"]
+
+# commit the image was built from, shown next to the version on the page
+ARG BUILD_SHA=
+ENV BUILD_SHA=${BUILD_SHA}
 
 HEALTHCHECK --interval=60s --timeout=5s --start-period=20s \
   CMD python -c "import urllib.request,os;urllib.request.urlopen('http://127.0.0.1:%s/api/status'%os.environ.get('PORT','8080'))" || exit 1

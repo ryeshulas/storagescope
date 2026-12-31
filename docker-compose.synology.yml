@@ -3,6 +3,7 @@
 services:
   storagescope:
     image: ghcr.io/ryeshulas/storagescope:latest
+    pull_policy: always   # get the newest image on every deploy
     container_name: storagescope
     restart: unless-stopped
     # Needed to read snapshot sizes. The NAS folders are mounted read-only below.

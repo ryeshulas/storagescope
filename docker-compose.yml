@@ -1,6 +1,7 @@
 services:
   storagescope:
     image: ghcr.io/ryeshulas/storagescope:latest
+    pull_policy: always   # get the newest image on every deploy
     # or build on the NAS from a clone of the repo:
     # build: .
     container_name: storagescope

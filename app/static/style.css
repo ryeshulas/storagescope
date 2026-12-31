@@ -41,6 +41,10 @@ button { font: inherit; color: inherit; }
   background: var(--panel); border-bottom: 1px solid var(--line);
 }
 .brand { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 15px; }
+.version { font-size: 12px; font-weight: 400; color: var(--muted); }
+.banner { padding: 8px 16px; background: var(--accent-soft); border-bottom: 1px solid var(--line); text-align: center; font-size: 13px; }
+.banner[hidden] { display: none; }
+.banner .linkbtn { font-size: 13px; font-weight: 600; }
 .scanstate { margin-left: auto; color: var(--muted); font-size: 13px; text-align: right; }
 .scanstate b { color: var(--text); font-weight: 600; }
 .btn {
@@ -178,6 +182,18 @@ td.path { white-space: normal; word-break: break-all; font-size: 13px; }
 .volblock[data-drop=top]::after { inset: 0 0 50% 0; } .volblock[data-drop=bottom]::after { inset: 50% 0 0 0; }
 .volblock h2 a { cursor: pointer; }
 .volblock h2 a:hover { color: var(--accent); }
+
+.grid > .card { min-width: 0; }
+.changes { table-layout: fixed; }
+.changes td { vertical-align: top; }
+.changes .arrow { width: 34px; padding-right: 0; }
+.changes .num { width: 110px; }
+.changes .folder { white-space: normal; overflow-wrap: anywhere; }
+
+/* info marks */
+.info { width: 15px; height: 15px; margin-left: 6px; padding: 0; border: 1px solid var(--muted); border-radius: 50%; background: none;
+  color: var(--muted); font: italic 600 10px/13px Georgia, serif; text-align: center; cursor: help; vertical-align: 1px; }
+.info:hover, .info:focus-visible { border-color: var(--accent); color: var(--accent); outline: none; }
 
 /* duplicates */
 .dupgroup { margin-bottom: 10px; }

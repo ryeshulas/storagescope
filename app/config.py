@@ -6,6 +6,18 @@ from urllib.parse import urlsplit
 log = logging.getLogger("storagescope.config")
 
 
+def _version():
+    try:
+        with open(os.path.join(os.path.dirname(__file__), "..", "VERSION")) as f:
+            return f.read().strip()
+    except OSError:
+        return "dev"
+
+
+VERSION = _version()
+BUILD = os.environ.get("BUILD_SHA", "")[:7]
+
+
 def _int(name, default):
     try:
         return int(os.environ.get(name, default))

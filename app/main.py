@@ -7,7 +7,7 @@ import time
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, Query, Request, Response
-from fastapi.responses import FileResponse
+from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import config, db, peers, scanner
@@ -108,7 +108,7 @@ def status():
     nr = next_run()
     last = one("SELECT * FROM scans ORDER BY id DESC LIMIT 1")
     return {"progress": scanner.PROGRESS, "next_run": nr.timestamp() if nr else None,
-            "last": last, "scan_time": config.SCAN_TIME,
+            "last": last, "version": config.VERSION, "build": config.BUILD, "scan_time": config.SCAN_TIME,
             "duplicates": config.DUPLICATES, "keep_scans": config.KEEP_SCANS}
 
 
@@ -166,7 +166,8 @@ def usage(scan: int | None = None, id: int | None = None):
         kids.sort(key=lambda r: -r["size"])
     for k in kids:
         k["drill"] = k["kind"] in ("share", "dir", "snapshots") and bool(k["id"])
-    return {"node": node, "crumbs": crumbs, "children": kids}
+    vols = q("SELECT path,label,total,used,free FROM volumes WHERE scan_id=?", sid)
+    return {"node": node, "crumbs": crumbs, "children": kids, "volumes": vols}
 
 
 @app.get("/api/shares")
@@ -279,4 +280,7 @@ app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
 @app.get("/")
 def index():
-    return FileResponse(os.path.join(STATIC, "index.html"))
+    # The version in the asset links makes browsers load the new files after an update.
+    with open(os.path.join(STATIC, "index.html"), encoding="utf-8") as f:
+        page = f.read().replace("{{VERSION}}", config.VERSION).replace("{{BUILD}}", config.BUILD)
+    return HTMLResponse(page, headers={"Cache-Control": "no-cache"})

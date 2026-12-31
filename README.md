@@ -24,6 +24,16 @@ StorageScope only reads your files. It never deletes or changes anything.
 
 The container runs **privileged** so that btrfs-progs can read snapshot sizes. Your volumes are mounted **read-only**. If you'd rather not run it privileged, remove `privileged: true`. Snapshot folders will then show as "not measured", and everything else still works.
 
+### Updating
+
+Redeploy the stack in Dockhand. The compose files set `pull_policy: always`, so every deploy fetches the newest image. The version in the page header shows what is running. To release a new version, bump `VERSION` and push to `main`.
+
+If your stack was made before that setting was added, add it once under the `image:` line:
+
+```
+    pull_policy: always
+```
+
 ## Link several NAS systems
 
 1. Run StorageScope on each NAS. For a Synology, start from `docker-compose.synology.yml`.
@@ -77,6 +87,10 @@ Or, in the compose file, replace `image:` with `build: .`.
 - Snapshot sizes come from Btrfs quota groups when quotas are enabled. UGOS enables them for its snapshot feature. Otherwise they come from `btrfs filesystem du`, which is slower.
 - Mount points nested inside a volume, such as Docker overlay folders, are skipped so the same data isn't counted twice.
 - The scan reads with `O_NOATIME` on read-only mounts, so it never changes the access times shown under "Least Recently Accessed".
+
+### Encrypted shared folders
+
+Synology keeps an encrypted shared folder on disk as `@name@`, with scrambled file and folder names inside. Sizes are right, but the names can't be read there, so they are shown as "Unknown - encrypted".
 
 ## Development
 
