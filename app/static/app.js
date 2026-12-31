@@ -130,8 +130,13 @@ const withScan = (p) => p + (p.includes("?") ? "&" : "?") + (S.scan ? "scan=" + 
 /* ---------- tooltip ---------- */
 function showTip(e, html) { tip.innerHTML = html; tip.hidden = false; moveTip(e); }
 function moveTip(e) {
-  const x = Math.min(e.clientX + 14, innerWidth - tip.offsetWidth - 8);
-  tip.style.left = x + "px"; tip.style.top = (e.clientY + 14) + "px";
+  // Above the pointer, because the pointer itself (which can be large) covers what is
+  // below and to the right of its tip. Without room above, well to one side.
+  const w = tip.offsetWidth, h = tip.offsetHeight, above = e.clientY - h - 12;
+  let x = e.clientX - 12;
+  if (above < 8) x = e.clientX + 72 + w <= innerWidth - 8 ? e.clientX + 72 : e.clientX - w - 16;
+  tip.style.left = Math.max(8, Math.min(x, innerWidth - w - 8)) + "px";
+  tip.style.top = Math.max(8, above) + "px";
 }
 function hideTip() { tip.hidden = true; }
 /* info marks: shown when the mouse is on the folder's name, or on focus or tap */
@@ -147,7 +152,7 @@ document.addEventListener("mouseout", (e) => {
 document.addEventListener("focusin", (e) => {
   if (!e.target.matches("[data-info]")) return;
   const q = e.target.getBoundingClientRect();
-  showTip({ clientX: q.left, clientY: q.bottom }, esc(e.target.dataset.info));
+  showTip({ clientX: q.left, clientY: q.top }, esc(e.target.dataset.info));
 });
 document.addEventListener("focusout", (e) => { if (e.target.matches("[data-info]")) hideTip(); });
 document.addEventListener("click", (e) => { // a tap on the mark explains; it doesn't open the folder
