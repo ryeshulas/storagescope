@@ -276,15 +276,93 @@ function byVolume(rows, volOf, labelOf) {
 }
 const sum = (rows, key) => rows.reduce((a, r) => a + (r[key] || 0), 0);
 
-/* one pie + table per group; table(group, chartRows) returns the table's HTML */
+/* ---------- volume tiles: side by side or stacked, in any order ---------- */
+function loadPref(key, fallback) {
+  try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch (_) { return fallback; }
+}
+function savePref(key, val) { try { localStorage.setItem(key, JSON.stringify(val)); } catch (_) { /* ignore */ } }
+const TILES = { dir: loadPref("ss-tiles", "cols") === "rows" ? "rows" : "cols" }; // cols = side by side
+const orderKey = () => "ss-tile-order-" + S.sys;
+
+/* sort groups in place into the order the user left them in; new volumes go last */
+function orderTiles(groups) {
+  const saved = loadPref(orderKey(), []);
+  const at = (g) => { const i = Array.isArray(saved) ? saved.indexOf(g.vol) : -1; return i < 0 ? Infinity : i; };
+  const rank = new Map(groups.map((g) => [g, at(g)]));
+  groups.sort((x, y) => (rank.get(x) === rank.get(y) ? 0 : rank.get(x) - rank.get(y)));
+}
+function tileButtons(groups) {
+  if (groups.length < 2) return "";
+  const btn = (dir, label, icon) => `<button data-tiles="${dir}" aria-pressed="${TILES.dir === dir}" title="${label}" aria-label="${label}">
+    <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5">${icon}</svg></button>`;
+  return `<div class="segmented tilebtns" role="group" aria-label="Volume layout">
+    ${btn("cols", "Side by side", '<rect x="1.5" y="2.5" width="5.5" height="11" rx="1"/><rect x="9" y="2.5" width="5.5" height="11" rx="1"/>')}
+    ${btn("rows", "Stacked", '<rect x="1.5" y="1.5" width="13" height="5.5" rx="1"/><rect x="1.5" y="9" width="13" height="5.5" rx="1"/>')}</div>`;
+}
+function bindTiles(groups, rerender) {
+  if (groups.length < 2) return;
+  const setDir = (dir) => { TILES.dir = dir; savePref("ss-tiles", dir); };
+  const move = (from, to) => { // to = position among the groups before the move
+    const [g] = groups.splice(from, 1);
+    groups.splice(to > from ? to - 1 : to, 0, g);
+    savePref(orderKey(), groups.map((x) => x.vol));
+  };
+  main.querySelectorAll("[data-tiles]").forEach((b) => b.addEventListener("click", () => { setDir(b.dataset.tiles); rerender(); }));
+  main.querySelectorAll("[data-move]").forEach((b) => b.addEventListener("click", () => {
+    const i = +b.closest(".volblock").dataset.g;
+    move(i, i - 1);
+    rerender();
+  }));
+  // Drop a tile on the left/right edge of another to put them side by side, on
+  // its top/bottom edge to stack them.
+  let from = null;
+  const tiles = main.querySelectorAll(".volblock");
+  const clear = () => tiles.forEach((t) => { delete t.dataset.drop; });
+  const edge = (e, t) => {
+    const q = t.getBoundingClientRect();
+    const x = (e.clientX - q.left) / q.width, y = (e.clientY - q.top) / q.height;
+    return [["left", x], ["right", 1 - x], ["top", y], ["bottom", 1 - y]].sort((m, n) => m[1] - n[1])[0][0];
+  };
+  tiles.forEach((t) => {
+    const i = +t.dataset.g, head = t.querySelector("h2");
+    head.addEventListener("dragstart", (e) => {
+      from = i;
+      e.dataTransfer.effectAllowed = "move";
+      e.dataTransfer.setData("text/plain", groups[i].label);
+      e.dataTransfer.setDragImage(t, 20, 20);
+      t.classList.add("dragging");
+    });
+    head.addEventListener("dragend", () => { from = null; t.classList.remove("dragging"); clear(); });
+    t.addEventListener("dragover", (e) => {
+      if (from == null || from === i) return;
+      e.preventDefault();
+      const side = edge(e, t);
+      if (t.dataset.drop !== side) { clear(); t.dataset.drop = side; }
+    });
+    t.addEventListener("dragleave", (e) => { if (!t.contains(e.relatedTarget)) delete t.dataset.drop; });
+    t.addEventListener("drop", (e) => {
+      if (from == null || from === i) return;
+      e.preventDefault();
+      const side = edge(e, t);
+      setDir(side === "left" || side === "right" ? "cols" : "rows");
+      move(from, side === "left" || side === "top" ? i : i + 1);
+      rerender();
+    });
+  });
+}
+
+/* one pie + table per group; table(group) returns the table's HTML */
 function splitBlocks(groups, table, { heading, note = "" }) {
-  return groups.map((g, i) => `<section class="volblock" data-g="${i}">
-      ${heading ? `<h2>${heading(g)} <span class="muted">${bytes(sum(g.rows, "size"))}</span></h2>` : ""}
+  const tiled = groups.length > 1;
+  const html = groups.map((g, i) => `<section class="volblock" data-g="${i}">
+      ${heading ? `<h2 ${tiled ? 'draggable="true" title="Drag to move this volume"' : ""}>${tiled ? '<span class="grip" aria-hidden="true">⠿</span>' : ""}${heading(g)} <span class="muted">${bytes(sum(g.rows, "size"))}</span>
+        ${tiled && i ? `<button class="linkbtn" data-move title="Move ${esc(g.label)} before ${esc(groups[i - 1].label)}">${TILES.dir === "cols" ? "← Move left" : "↑ Move up"}</button>` : ""}</h2>` : ""}
       <div class="split">
         <div class="piebox"><div class="pie"></div>
           <div class="pietotal"><b>${bytes(sum(g.rows, "size"))}</b>${num(sum(g.rows, "files"))} files</div></div>
         <div class="card"><table>${table(g)}</table>${note}</div>
       </div></section>`).join("");
+  return tiled ? `<div class="voltiles ${TILES.dir}" style="--n:${groups.length}">${html}</div>` : html;
 }
 function drawPies(groups, colorOf, onClick) {
   main.querySelectorAll(".volblock").forEach((el) => {
@@ -327,16 +405,19 @@ VIEWS.usage = async () => {
         <td class="num">${bytes(r.size)}</td><td class="num">${delta(r.delta)}</td></tr>`;
     }).join("") || '<tr><td colspan="4" class="muted">Empty folder</td></tr>'}</tbody>`;
 
+  orderTiles(groups);
   const render = () => {
     main.innerHTML = `
       <div class="toolbar">
         <div class="crumbs">${crumbs}</div>
+        ${tileButtons(groups)}
         ${d.node.path ? `<button class="btn" id="trendbtn">Growth history</button>` : ""}
       </div>
       ${snapNote}
       ${splitBlocks(groups, table, {
         heading: atRoot && !S.vol && ((g) => `<a data-id="" data-vol="${esc(g.vol)}">${esc(g.label)}</a>`),
       }) || '<div class="empty">This volume is not in this report.</div>'}`;
+    bindTiles(groups, render);
     drawPies(groups, colorOf, (r) => { if (r.drill) go("usage", { dir: r.id }); });
     main.querySelectorAll("a[data-vol]").forEach((a) => a.addEventListener("click", () =>
       go("usage", { dir: +a.dataset.id || null, vol: a.dataset.vol })));
@@ -377,10 +458,12 @@ VIEWS.types = async () => {
     }).join("") || '<tr><td colspan="3" class="muted">No files</td></tr>'}</tbody>`;
   const oldNote = groups.some((g) => !g.vol && g.rows.length)
     ? '<div class="note">This report was made before file types were stored per volume. "Not split by volume" holds folders whose name exists on more than one volume. New scans split everything.</div>' : "";
+  orderTiles(groups);
   const render = () => {
     main.innerHTML = `
       <div class="toolbar">
         <div class="crumbs">${S.typeCat ? `<a id="alltypes">All file types</a><span class="sep">›</span><span>${esc(S.typeCat)}</span>` : "<span>All file types</span>"}</div>
+        ${tileButtons(groups)}
         ${sel}
       </div>
       ${oldNote}
@@ -388,6 +471,7 @@ VIEWS.types = async () => {
         heading: (g) => esc(g.label),
         note: S.typeCat ? "" : '<div class="pad muted" style="font-size:12px">Click a file type to see its extensions.</div>',
       })}`;
+    bindTiles(groups, render);
     drawPies(groups, colorOf, (r) => { if (!S.typeCat && !r._others) { S.typeCat = r.name; route(); } });
     if (!S.typeCat) main.querySelectorAll("tr[data-name]").forEach((tr) => tr.addEventListener("click", () => { S.typeCat = tr.dataset.name; route(); }));
     const at = $("#alltypes");

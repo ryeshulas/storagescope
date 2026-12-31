@@ -51,11 +51,13 @@ button { font: inherit; color: inherit; }
 .btn.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
 .btn.primary:disabled { opacity: .55; cursor: default; }
 .btn.icon { padding: 6px 9px; }
-.systems { display: flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; margin-left: 8px; }
-.systems[hidden] { display: none; }
-.systems button { border: 0; background: var(--panel-2); padding: 6px 14px; cursor: pointer; white-space: nowrap; }
-.systems button + button { border-left: 1px solid var(--line); }
-.systems button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.segmented { display: flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+.segmented[hidden] { display: none; }
+.segmented button { border: 0; background: var(--panel-2); padding: 6px 14px; cursor: pointer; white-space: nowrap; }
+.segmented button + button { border-left: 1px solid var(--line); }
+.segmented button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.systems { margin-left: 8px; }
+.tilebtns button { padding: 6px 10px; display: flex; align-items: center; }
 
 /* layout */
 .body { flex: 1; display: flex; min-height: 0; }
@@ -150,7 +152,30 @@ td.path { white-space: normal; word-break: break-all; font-size: 13px; }
 .sysblock h2, .volblock h2, .dethead { margin: 0 0 10px; font-size: 16px; font-weight: 600; }
 .sysblock h2 span, .volblock h2 span { font-size: 13px; font-weight: 400; margin-left: 6px; }
 .dethead + .grid { margin-top: 0 !important; }
-.volblock + .volblock { margin-top: 28px; padding-top: 20px; border-top: 1px solid var(--line); }
+
+/* volume tiles: each scrolls its own table, so all volumes stay on screen */
+.voltiles { display: grid; gap: 16px; }
+.voltiles.cols { grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr)); }
+.voltiles .volblock { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; padding: 0 14px 14px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); }
+.voltiles h2 { display: flex; align-items: center; margin: 0 -14px 12px; padding: 10px 14px; border-bottom: 1px solid var(--line); cursor: grab; user-select: none; }
+.voltiles h2 .grip { margin: 0 8px 0 0; color: var(--muted); }
+.voltiles h2 .linkbtn { margin-left: auto; }
+.voltiles .split { flex: 1; min-height: 0; }
+.voltiles .split > .card { overflow: auto; box-shadow: none; }
+.voltiles .piebox { position: static; }
+.voltiles .piebox svg { width: 170px; height: 170px; }
+.voltiles.cols .split { display: flex; flex-direction: column; align-items: stretch; gap: 14px; }
+.voltiles.cols .split > .card { min-height: 0; }
+.voltiles.rows .piebox svg { width: 130px; height: 130px; }
+.voltiles.rows .split { grid-template-columns: 200px 1fr; grid-template-rows: minmax(0, 1fr); }
+.voltiles.rows .split > .card { max-height: 100%; }
+.voltiles.cols .volblock { height: max(420px, calc(100vh - 268px)); }
+.voltiles.rows .volblock { height: max(250px, calc((100vh - 268px) / var(--n) - 8px)); }
+.volblock.dragging { opacity: .4; }
+.volblock[data-drop]::after { content: ""; position: absolute; z-index: 2; pointer-events: none; background: var(--accent); opacity: .3; border-radius: var(--radius); }
+.volblock[data-drop=left]::after { inset: 0 50% 0 0; } .volblock[data-drop=right]::after { inset: 0 0 0 50%; }
+.volblock[data-drop=top]::after { inset: 0 0 50% 0; } .volblock[data-drop=bottom]::after { inset: 50% 0 0 0; }
 .volblock h2 a { cursor: pointer; }
 .volblock h2 a:hover { color: var(--accent); }
 
@@ -191,6 +216,10 @@ td.path { white-space: normal; word-break: break-all; font-size: 13px; }
 @media (max-width: 900px) {
   .split { grid-template-columns: 1fr; }
   .piebox { position: static; }
+  /* narrow screens: always stacked, and the page scrolls instead of each tile */
+  .tilebtns { display: none; }
+  .voltiles.cols, .voltiles.rows .split { grid-template-columns: minmax(0, 1fr); }
+  .voltiles.cols .volblock, .voltiles.rows .volblock { height: auto; }
 }
 @media (max-width: 700px) {
   .body { flex-direction: column; }

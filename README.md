@@ -4,7 +4,7 @@
 
 A self-hosted storage analyzer for a NAS, modeled on Synology's Storage Analyzer. It scans your volumes every night and shows where the space went:
 
-- **Usage.** A pie chart and table of shared folders for each volume. Click to drill down into sub-folders, with each folder's change since the previous report.
+- **Usage.** A pie chart and table of shared folders for each volume. Click to drill down into sub-folders, with each folder's change since the previous report. Drag a volume's title to place it beside, above or below the others; the layout is remembered in your browser.
 - **File Type.** Space by category (Videos, Pictures, Documents and so on), with a chart for each volume. Click a category to see it broken down by extension. You can filter by share.
 - **Duplicates.** Matched by size and full content hash, sorted by the space you'd get back. Hardlinks are recognized, so a torrent and its imported movie are not reported as a duplicate.
 - **Size.** The largest files, filterable by share and file type.
