@@ -114,6 +114,7 @@ select, input[type=search] {
 .piebox svg path, .piebox svg circle { cursor: pointer; transition: opacity .12s; stroke: var(--panel); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
 .piebox svg.hovering :is(path,circle):not(.hot) { opacity: .45; }
 .pietotal { text-align: center; color: var(--muted); font-size: 13px; }
+.pietotal small { display: block; font-size: 11px; }
 .pietotal b { display: block; color: var(--text); font-size: 18px; font-weight: 600; }
 
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); }
@@ -171,7 +172,7 @@ td.path { white-space: normal; word-break: break-all; font-size: 13px; }
 .voltiles .piebox svg { width: 170px; height: 170px; }
 .voltiles.cols .split { display: flex; flex-direction: column; align-items: stretch; gap: 14px; }
 .voltiles.cols .split > .card { min-height: 0; }
-.voltiles.rows .piebox svg { width: 130px; height: 130px; }
+.voltiles.rows .piebox svg { width: 116px; height: 116px; }
 .voltiles.rows .split { grid-template-columns: 200px 1fr; grid-template-rows: minmax(0, 1fr); }
 .voltiles.rows .split > .card { max-height: 100%; }
 .voltiles.cols .volblock { height: max(420px, calc(100vh - 268px)); }

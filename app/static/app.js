@@ -173,6 +173,19 @@ document.addEventListener("click", (e) => { // a tap on the mark explains; it do
 }, true);
 
 /* ---------- pie ---------- */
+const MIN_SLICE = 0.03; // of the circle (about 11 degrees), so a huge folder can't hide the small ones
+/* how much of the circle each share gets: small ones are raised to MIN_SLICE and
+   the others shrink in proportion to make room */
+function sliceSizes(fracs) {
+  const small = new Set();
+  for (;;) {
+    const rest = fracs.reduce((a, f, i) => a + (small.has(i) ? 0 : f), 0);
+    const scale = (1 - small.size * MIN_SLICE) / rest;
+    const more = fracs.map((f, i) => i).filter((i) => fracs[i] > 0 && !small.has(i) && fracs[i] * scale < MIN_SLICE);
+    if (!more.length) return fracs.map((f, i) => (small.has(i) ? MIN_SLICE : f * scale));
+    more.forEach((i) => small.add(i));
+  }
+}
 function pie(rows, { colorOf, onClick, label, scope = document } = {}) {
   const total = rows.reduce((a, r) => a + Math.max(0, r.size), 0);
   const NS = "http://www.w3.org/2000/svg";
@@ -185,16 +198,20 @@ function pie(rows, { colorOf, onClick, label, scope = document } = {}) {
     svg.appendChild(c);
     return svg;
   }
+  const fracs = rows.map((r) => Math.max(0, r.size) / total);
+  const shown = sliceSizes(fracs);
+  if (shown.some((v, i) => v > fracs[i] + 0.001)) svg.dataset.enlarged = "1";
   let a = 0;
   rows.forEach((r, i) => {
-    const frac = Math.max(0, r.size) / total;
+    const frac = fracs[i];
     if (frac <= 0) return;
-    const el = document.createElementNS(NS, frac >= 0.9999 ? "circle" : "path");
-    if (frac >= 0.9999) el.setAttribute("r", "1");
+    const whole = shown[i] >= 0.9999;
+    const el = document.createElementNS(NS, whole ? "circle" : "path");
+    if (whole) el.setAttribute("r", "1");
     else {
-      const a2 = a + frac * 2 * Math.PI;
+      const a2 = a + shown[i] * 2 * Math.PI;
       const [x1, y1, x2, y2] = [Math.cos(a), Math.sin(a), Math.cos(a2), Math.sin(a2)];
-      el.setAttribute("d", `M0 0L${x1} ${y1}A1 1 0 ${frac > 0.5 ? 1 : 0} 1 ${x2} ${y2}Z`);
+      el.setAttribute("d", `M0 0L${x1} ${y1}A1 1 0 ${shown[i] > 0.5 ? 1 : 0} 1 ${x2} ${y2}Z`);
       a = a2;
     }
     el.setAttribute("fill", colorOf(r, i));
@@ -202,7 +219,7 @@ function pie(rows, { colorOf, onClick, label, scope = document } = {}) {
     el.addEventListener("mouseenter", (e) => {
       svg.classList.add("hovering"); el.classList.add("hot");
       scope.querySelectorAll(`tr[data-i="${i}"]`).forEach((t) => t.classList.add("hot"));
-      showTip(e, `<b>${esc(label ? label(r) : nice(r.name))}</b><br>${bytes(r.size)} · ${(frac * 100).toFixed(1)}%`);
+      showTip(e, `<b>${esc(label ? label(r) : nice(r.name))}</b><br>${bytes(r.size)} · ${frac < 0.001 ? "under 0.1" : (frac * 100).toFixed(1)}%`);
     });
     el.addEventListener("mousemove", moveTip);
     el.addEventListener("mouseleave", () => {
@@ -472,7 +489,12 @@ function splitBlocks(groups, table, { heading, sub, foot = "", note = "" }) {
 }
 function drawPies(groups, colorOf, onClick) {
   main.querySelectorAll(".volblock").forEach((el) => {
-    el.querySelector(".pie").appendChild(pie(groups[+el.dataset.g].chart, { colorOf, onClick, scope: el }));
+    const svg = pie(groups[+el.dataset.g].chart, { colorOf, onClick, scope: el });
+    el.querySelector(".pie").appendChild(svg);
+    if (svg.dataset.enlarged) {
+      el.querySelector(".pietotal").insertAdjacentHTML("beforeend",
+        '<small title="Hover over a slice for its real share">Small slices enlarged</small>');
+    }
   });
 }
 
