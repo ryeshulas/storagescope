@@ -173,18 +173,23 @@ document.addEventListener("click", (e) => { // a tap on the mark explains; it do
 }, true);
 
 /* ---------- pie ---------- */
-const MIN_SLICE = 0.03; // of the circle (about 11 degrees), so a huge folder can't hide the small ones
-/* how much of the circle each share gets: small ones are raised to MIN_SLICE and
-   the others shrink in proportion to make room */
+/* How much of the circle each share gets. When one folder dwarfs the rest, sizes are
+   compressed (raised to a power below 1): the big slice shrinks most, and the small ones
+   grow but stay in order with visibly different sizes. Evenly sized folders stay to scale. */
+const GOOD_SLICE = 0.02, MIN_SLICE = 0.012, MIN_POWER = 0.35;
 function sliceSizes(fracs) {
-  const small = new Set();
-  for (;;) {
-    const rest = fracs.reduce((a, f, i) => a + (small.has(i) ? 0 : f), 0);
-    const scale = (1 - small.size * MIN_SLICE) / rest;
-    const more = fracs.map((f, i) => i).filter((i) => fracs[i] > 0 && !small.has(i) && fracs[i] * scale < MIN_SLICE);
-    if (!more.length) return fracs.map((f, i) => (small.has(i) ? MIN_SLICE : f * scale));
-    more.forEach((i) => small.add(i));
-  }
+  const at = (p) => {
+    const v = fracs.map((f) => (f > 0 ? f ** p : 0));
+    const t = v.reduce((x, y) => x + y, 0);
+    return v.map((x) => x / t);
+  };
+  const smallest = (v) => Math.min(...v.filter((x) => x > 0));
+  let p = 1, out = at(1);
+  while (smallest(out) < GOOD_SLICE && p > MIN_POWER) { p = Math.max(MIN_POWER, p - 0.05); out = at(p); }
+  // Next to nothing (a few KB beside terabytes): still draw a sliver.
+  const raised = out.map((x) => (x > 0 ? Math.max(x, MIN_SLICE) : 0));
+  const t = raised.reduce((x, y) => x + y, 0);
+  return raised.map((x) => x / t);
 }
 function pie(rows, { colorOf, onClick, label, scope = document } = {}) {
   const total = rows.reduce((a, r) => a + Math.max(0, r.size), 0);
@@ -493,7 +498,7 @@ function drawPies(groups, colorOf, onClick) {
     el.querySelector(".pie").appendChild(svg);
     if (svg.dataset.enlarged) {
       el.querySelector(".pietotal").insertAdjacentHTML("beforeend",
-        '<small title="Hover over a slice for its real share">Small slices enlarged</small>');
+        '<small title="Hover over a slice for its real share">Not to scale: small slices enlarged</small>');
     }
   });
 }
